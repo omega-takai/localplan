@@ -1,122 +1,92 @@
 # LocalPlan
 
-**外部サーバー不要・独立した完全ローカル向け macOS 26+ プロジェクト管理アプリ（＋ローカル連携 CLI / HTTP API / 将来 MCP）**
+ローカル完結型の macOS 26+ SwiftUI プロジェクト管理アプリと、同じ SQLite DB を共有するヘッドレス CLI（`localplan`）。
 
-LocalPlan は OSS のプロジェクト管理ツール [croffasia/itsaplan](https://github.com/croffasia/itsaplan) から着想を得て、認証・マルチテナント・外部通知・コンテナ基盤（PostgreSQL / RustFS 等）を全面削減し、個人開発・社外秘データのローカル管理向けに再設計している SwiftUI アプリケーションです。
+## 機能
 
-AI 機能は内蔵せず、Chatwork / Slack 連携システムや Claude Code などの外部プロセスが **GUI を介さずローカルでチケット登録・参照・更新できるインターフェース**（JSON CLI / `localplan serve` / 将来 `localplan mcp`）を提供する疎結合アーキテクチャを採ります。
+- **GUI（`LocalPlan.app`）**
+  - ビュー: Kanban / Table / Timeline / Calendar / Docs / Notes / Dashboard（`⌘1`〜`⌘7`）
+  - 編集: 右インスペクタ（`⌃⌘I`）、独立詳細ウィンドウ、クイック入力（`⌘K`）
+  - 計画・整理: Cycles（未完了繰越）、Initiatives、カスタムフィールド、Saved Views
+  - ナレッジ: 階層 Markdown ドキュメント（リビジョン履歴・Issue リンク）、付箋キャンバス
+  - サンドボックス: App Sandbox 有効、`network.client` / `network.server` 未付与、`WKWebView` 不使用
+- **永続化（`GRDB.swift`）**
+  - SQLite + WAL + `PRAGMA foreign_keys = ON` + `busy_timeout = 5000`
+  - FTS5 全文検索（`tokenize='trigram'` + 2 文字以下 `LIKE` フォールバック）
+  - 添付ファイルの SHA-256 重複排除・孤立ファイル GC
+  - マイグレーション前の自動バックアップ
+  - JSON フルバックアップ／復元、Frontmatter 付き Markdown エクスポート
+- **ローカル連携（`localplan` CLI）**
+  - JSON CLI: `project` / `column` / `issue` / `cycle` / `initiative` / `doc` / `event` / `export` / `import`
+  - HTTP REST API: `localplan serve`（`127.0.0.1` 限定、Bearer トークン認証、`Host` 検証、CORS 無効）
+  - MCP サーバ: `localplan mcp`（stdio JSON-RPC、16 ツール）
+  - イベントストリーム: `localplan watch`（stdout JSON Lines）
+  - CLI / API からの更新は起動中 GUI へ自動反映（Darwin 通知 + ファイル監視）
 
-> **現在のステータス:** Phase 0〜3 実装完了（手動 UI 操作・Instruments 計測・実 MCP クライアント接続確認待ち）
+## 要件
 
----
+- macOS 26.0+
+- Xcode / Swift 6.2+
 
-## 主な特徴
+## ビルド・テスト
 
-- **完全ローカル・外部送信ゼロの独立コア**
-  - GUI アプリ（`LocalPlan.app`）は App Sandbox を有効化し、`com.apple.security.network.client` / `com.apple.security.network.server` をともに **完全未付与** とします。
-  - テレメトリ、自動更新（Sparkle 等）、クラッシュレポート SDK を一切採用しません。
-  - Chatwork / Slack や会社管理の Claude Code 等の外部サービスとの通信は別システム側に責務分離し、LocalPlan 本体は外部サーバーや Docker コンテナなしで独立動作します。
-- **ローカル連携インターフェース（CLI / ローカル HTTP API / 将来 MCP）**
-  - GUI アプリとヘッドレス CLI バイナリ（`localplan`）でコアロジック（`CoreDomain` / `Storage`）と共有 SQLite WAL データベースを共有します。
-  - **GUI を閉じていても**、同一 Mac 上の別システムから JSON CLI・ローカル HTTP REST API（`localplan serve`：`127.0.0.1` 限定＋Bearer トークン認証）・stdio MCP サーバ（Phase 2: `localplan mcp`）経由でチケットの登録・参照・更新が可能です。
-  - CLI / HTTP API からの書き込みは起動中の `LocalPlan.app` へ自動反映します。
-- **macOS 26+ ネイティブ SwiftUI**
-  - `@Observable` + `@MainActor` の軽量単方向 Store と `Observations` を活用し、大型状態管理フレームワーク（TCA 等）に依存しないシンプルな構成にします。
-  - `NavigationSplitView` + `.inspector` + `Table` / `LazyHStack`・`LazyVStack` / `Canvas` による高速・軽量な UI を目指します。
-- **単一 SQLite + FTS5 全文検索**
-  - 永続化層は **GRDB.swift**（SQLite + WAL + `PRAGMA foreign_keys = ON` + `busy_timeout` + FTS5）を基本依存として採用予定です。
-  - 添付ファイルは共有データディレクトリ配下に SHA-256 コンテンツアドレス形式で不変保存・重複排除します。
-
----
-
-## 現在のロードマップ
-
-| フェーズ | 概要 | 状態 |
-|---|---|---|
-| **Phase 0** | 要件・設計ドキュメント整備、Xcode + ローカル SwiftPM 分割（`LocalPlanCLI` 雛形含む）、App Sandbox、共有データディレクトリ基盤、GRDB 接続、Swift Testing 基盤 | **完了** |
-| **Phase 1（MVP）** | Project / Column / Issue CRUD、Kanban・Table・右インスペクタ・クイック入力、添付 SHA-256 管理、自動バックアップ移行、**JSON CLI & `localplan serve`（`127.0.0.1` REST API）**、GUI リアルタイム反映、セキュリティ実機検証 | **実装完了（手動確認待ち）** |
-| **Phase 2** | Timeline / Calendar（`Canvas`）、FTS5 全文検索（`trigram` + `LIKE` フォールバック）、Cycles / Initiatives / カスタムフィールド / SavedView、JSON & Markdown エクスポート、**`localplan mcp`（stdio MCP サーバ）** | **実装完了（手動確認待ち）** |
-| **Phase 3** | ローカル Docs（階層・リビジョン・Issue リンク・FTS5 検索）、Notes キャンバス、簡易ダッシュボード、Docs 向け CLI / API / MCP 操作、ローカルイベントストリーム（`localplan watch`） | **実装完了（手動確認待ち）** |
-
-詳細は [docs/roadmap.md](docs/roadmap.md) を参照してください。
-
----
-
-## 動作・ビルド要件（想定）
-
-- **最小対応 OS:** macOS 26.0 以上（Apple Silicon Mac 推奨）
-- **ビルドツール:** Xcode / Swift 6 系（Swift Testing 利用）
-- **開発・検証済みローカル環境（2026-12-20 確認）:**
-  - macOS 27.2.1 (Build 26B131, arm64)
-  - Xcode 27.3
-  - Apple Swift 6.4.4
-  - SQLite 3.54.0（`ENABLE_FTS5` 有効を確認済み）
-
----
-
-## CLI / ローカル連携コマンド例
+### GUI アプリ
 
 ```bash
-# ステータス確認
-localplan status --data-dir ~/LocalPlanData --json
-
-# Project / Issue / Doc 操作
-localplan project create --key LP --name "LocalPlan" --data-dir ~/LocalPlanData --json
-localplan issue create --project LP --title "設計確認" --priority high --data-dir ~/LocalPlanData --json
-localplan doc create --project LP --title "設計メモ" --body "ローカル Markdown" --data-dir ~/LocalPlanData --json
-
-# ローカル HTTP REST API（127.0.0.1 固定・Bearer トークン必須）
-localplan serve --data-dir ~/LocalPlanData --port 47821
-
-# stdio MCP サーバ（16 ツール）
-localplan mcp --data-dir ~/LocalPlanData
-
-# ローカルイベントストリーム（JSON Lines）
-localplan watch --data-dir ~/LocalPlanData --from-start --once
+cp Local.xcconfig.template Local.xcconfig
+# Local.xcconfig に DEVELOPMENT_TEAM と PRODUCT_BUNDLE_IDENTIFIER を設定
+open LocalPlan.xcodeproj
 ```
 
----
+Xcode から `Apple Development` 署名でビルド・実行します。
 
-## CI / CD（GitHub Actions）
+### CLI / テスト
 
-GitHub Actions（`macos-26` ランナー）にて、Secrets 不要で動作する CI / Release ワークフローを同梱しています。
+```bash
+swift test --package-path Packages/LocalPlanKit
+swift build -c release --package-path Packages/LocalPlanKit --product localplan
+```
 
-- **CI（`.github/workflows/ci.yml`）**: `main` への push / PR で `swift test`、`localplan` CLI スモークテスト（`status` / `watch` / `mcp`）、`LocalPlan.app` Debug ビルド、および `scripts/verify-security-and-hygiene.sh`（Entitlements の `network.*` 不在・`WKWebView` 不使用・CLI の UI 非依存・リポジトリ衛生チェック）を実行します。
-- **Release（`.github/workflows/release.yml`）**: `v*` タグの push（例: `git tag v0.1.0 && git push origin v0.1.0`）または手動実行で、以下を生成・検証し GitHub Release（タグ実行時）へ自動添付します。
-  - `localplan-<version>-macos-arm64.tar.gz`（Release ビルド CLI バイナリ）
-  - `LocalPlan-<version>-macos-arm64-adhoc.zip`（ad-hoc 署名済み GUI アプリ・未公証）
-  - `SHA256SUMS.txt`（チェックサム）
+生成バイナリ: `Packages/LocalPlanKit/.build/release/localplan`
 
-> 日常利用で macOS TCC 権限の再確認を避けたい場合は、配布 zip ではなく以下の `Local.xcconfig` 手順で **`Apple Development`** 署名ビルドを行うことを推奨します。
+## CLI 使用例
 
----
+```bash
+# DB 状態確認
+localplan status --data-dir ~/LocalPlanData --json
 
-## 利用・ビルド方針（個人向け OSS）
+# Project / Issue / Doc
+localplan project create --key LP --name "LocalPlan" --data-dir ~/LocalPlanData --json
+localplan issue create --project LP --title "設計確認" --priority high --data-dir ~/LocalPlanData --json
+localplan doc create --project LP --title "仕様メモ" --body "Markdown 本文" --data-dir ~/LocalPlanData --json
 
-本リポジトリは作者個人の利用を主目的として開発し、「使いたい人はどうぞ」というスタンスで公開するオープンソースプロジェクトです。公式の公証済みバイナリ配布（`Developer ID` 署名＋Notarization）は現時点で予定していません。
+# ローカル HTTP REST API
+localplan serve --data-dir ~/LocalPlanData --port 47821
 
-ご自身でビルドして利用する場合は、個人の署名情報（`DEVELOPMENT_TEAM` やカスタム Bundle ID）を Git に含めないよう、`Local.xcconfig` を用いたローカル設定方式を採用する予定です（Phase 0 のプロジェクト土台作成時に `Local.xcconfig.template` を追加します）。
+# stdio MCP サーバ
+localplan mcp --data-dir ~/LocalPlanData
 
-想定手順（Phase 0 実装後）:
-1. `Local.xcconfig.template` を `Local.xcconfig` にコピーする（`Local.xcconfig` は `.gitignore` 対象）。
-2. ご自身の `DEVELOPMENT_TEAM` およびユニークな `PRODUCT_BUNDLE_IDENTIFIER` を設定する。
-3. Xcode で **`Apple Development`** 署名を用いてビルド・実行する（`Ad-hoc` 署名は再ビルドごとに TCC 権限の再確認が発生するため非推奨）。
-4. ビルドした `LocalPlan.app` および `localplan serve` に対し、[docs/security-and-privacy.md](docs/security-and-privacy.md) のチェックリストで外部通信ゼロ・ループバック限定バインド・認証拒否を確認する。
+# イベントストリーム（JSON Lines）
+localplan watch --data-dir ~/LocalPlanData --from-start --once
 
----
+# エクスポート / インポート
+localplan export json --output ./backup --data-dir ~/LocalPlanData
+localplan export markdown --output ./md-export --project LP --data-dir ~/LocalPlanData
+localplan import json --input ./backup --data-dir ~/LocalPlanData
+```
 
-## ドキュメント一覧
+## CI / Release
 
-| ドキュメント | 内容 |
-|---|---|
-| [docs/requirements.md](docs/requirements.md) | 目的・背景、確定した設計判断、フェーズ別機能要件（CLI / HTTP API / MCP 含む）、非対象機能、非機能要件、MVP 完了基準 |
-| [docs/architecture.md](docs/architecture.md) | SwiftUI アーキテクチャ、GUI + CLI コア共有構成、GRDB/SQLite データモデル・ER 図、FTS5・添付管理、JSON CLI / `localplan serve` / stdio MCP / GUI リアルタイム同期設計 |
-| [docs/security-and-privacy.md](docs/security-and-privacy.md) | GUI App Sandbox / Entitlements 設計、ローカル HTTP API 防御（`127.0.0.1` 限定・Bearer トークン・`Host` 検証）、外部漏洩経路排除、実機検証手順 |
-| [docs/roadmap.md](docs/roadmap.md) | Phase 0〜3 の実装計画、タスク・成果物・完了条件、リスク・未検証事項トラッキング |
+- `.github/workflows/ci.yml`: `main` への push / PR でテスト、CLI スモークテスト、Debug ビルド、Entitlements・衛生チェックを実行します。
+- `.github/workflows/release.yml`: `v*` タグの push で Release ビルドを行い、`localplan-<version>-macos-arm64.tar.gz`、`LocalPlan-<version>-macos-arm64-adhoc.zip`（ad-hoc 署名・未公証）、`SHA256SUMS.txt` を GitHub Release に添付します。
 
----
+## ドキュメント
 
-## 謝辞・免責
+- [docs/requirements.md](docs/requirements.md)
+- [docs/architecture.md](docs/architecture.md)
+- [docs/security-and-privacy.md](docs/security-and-privacy.md)
+- [docs/roadmap.md](docs/roadmap.md)
 
-- 本プロジェクトのデータモデルおよび機能構成の設計にあたり、[croffasia/itsaplan](https://github.com/croffasia/itsaplan) を参考にしました。
-- 本ソフトウェアおよびドキュメントは個人利用を目的としてそのまま（AS-IS）公開しています。業務利用・社外秘データの保管にあたっては、必ずご自身で FileVault の有効化および外部通信ゼロ・ローカル API 認証の検証を行ってください。
+## 参考
+
+- [croffasia/itsaplan](https://github.com/croffasia/itsaplan)
