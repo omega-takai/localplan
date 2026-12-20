@@ -14,7 +14,13 @@ struct LocalPlanApp: App {
         let store = AppStore { url in
             let layout = DataDirectoryLayout(rootURL: url)
             let database = try AppDatabase.open(layout: layout)
-            return GRDBDatabaseStatusRepository(database: database)
+            let notifier = DarwinDatabaseChangeNotifier()
+            return WorkspaceSession(
+                statusProvider: GRDBDatabaseStatusRepository(database: database),
+                repository: GRDBWorkspaceRepository(database: database, notifier: notifier),
+                attachments: AttachmentStore(layout: layout),
+                changeObserver: DatabaseChangeObserver(dataDirectoryURL: layout.rootURL)
+            )
         }
         _store = State(initialValue: store)
     }
@@ -23,7 +29,7 @@ struct LocalPlanApp: App {
         WindowGroup {
             RootView(onSelectDataDirectory: selectDataDirectory)
                 .environment(store)
-                .frame(minWidth: 780, minHeight: 500)
+                .frame(minWidth: 960, minHeight: 600)
                 .task {
                     guard store.dataDirectoryURL == nil,
                           let restoredURL = bookmarkStore.restore() else {

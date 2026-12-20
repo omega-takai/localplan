@@ -2,7 +2,7 @@ import CoreDomain
 import CryptoKit
 import Foundation
 
-public struct AttachmentStore: Sendable {
+public struct AttachmentStore: AttachmentManaging, Sendable {
     public let attachmentsDirectoryURL: URL
 
     public init(layout: DataDirectoryLayout) {

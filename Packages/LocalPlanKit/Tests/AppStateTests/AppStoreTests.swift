@@ -11,6 +11,314 @@ private struct MockStatusProvider: DatabaseStatusProviding {
     }
 }
 
+private final class MockObserver: DatabaseChangeObserving, @unchecked Sendable {
+    private let lock = NSLock()
+    private var callback: (@Sendable () -> Void)?
+    private(set) var stopped = false
+
+    func start(onChange: @escaping @Sendable () -> Void) {
+        lock.lock()
+        callback = onChange
+        lock.unlock()
+    }
+
+    func stop() {
+        lock.lock()
+        stopped = true
+        callback = nil
+        lock.unlock()
+    }
+
+    func trigger() {
+        lock.lock()
+        let cb = callback
+        lock.unlock()
+        cb?()
+    }
+}
+
+private final class MockAttachmentManager: AttachmentManaging, @unchecked Sendable {
+    var importedFiles: [URL] = []
+
+    func fileURL(forSHA256 sha256: String) -> URL {
+        URL(fileURLWithPath: "/tmp/att/\(sha256)")
+    }
+
+    func importFile(at sourceURL: URL) throws -> AttachmentImportResult {
+        importedFiles.append(sourceURL)
+        return AttachmentImportResult(
+            sha256: "abc123",
+            byteSize: 42,
+            deduplicated: false,
+            storedPath: "/tmp/att/abc123"
+        )
+    }
+
+    func collectGarbage(
+        referencedSHA256s: Set<String>,
+        gracePeriod: TimeInterval,
+        now: Date
+    ) throws -> AttachmentGCReport {
+        AttachmentGCReport(deletedCount: 1, freedBytes: 100, skippedWithinGraceCount: 0)
+    }
+}
+
+private final class InMemoryWorkspaceRepository: WorkspaceRepository, @unchecked Sendable {
+    var projects: [Project] = []
+    var columns: [ProjectColumn] = []
+    var types: [IssueType] = []
+    var labels: [Label] = []
+    var issues: [CoreDomain.Issue] = []
+    var issueLabels: [String: Set<String>] = [:]
+    var checklist: [IssueChecklistItem] = []
+    var links: [IssueLink] = []
+    var attachments: [IssueAttachment] = []
+    var activities: [IssueActivity] = []
+    private var nextNumber: [String: Int] = [:]
+
+    func createProject(_ input: CreateProjectInput) throws -> Project {
+        let key = try ProjectKeyValidator.normalize(input.key)
+        let now = Date()
+        let p = Project(
+            id: UUID().uuidString.lowercased(),
+            key: key,
+            name: input.name,
+            description: input.description,
+            nextIssueNumber: 1,
+            isArchived: false,
+            createdAt: now,
+            updatedAt: now
+        )
+        projects.append(p)
+        nextNumber[p.id] = 1
+        columns.append(ProjectColumn(id: "\(p.id)-todo", projectID: p.id, name: "Todo", category: .todo, position: 1024, colorToken: "blue"))
+        columns.append(ProjectColumn(id: "\(p.id)-prog", projectID: p.id, name: "In Progress", category: .inProgress, position: 2048, colorToken: "orange"))
+        types.append(IssueType(id: "\(p.id)-task", projectID: p.id, name: "Task", iconName: "checkmark.circle", colorToken: "blue", isDefault: true))
+        return p
+    }
+
+    func listProjects(includeArchived: Bool) throws -> [Project] {
+        includeArchived ? projects : projects.filter { !$0.isArchived }
+    }
+
+    func getProject(idOrKey: String) throws -> Project {
+        guard let p = projects.first(where: { $0.id == idOrKey || $0.key.lowercased() == idOrKey.lowercased() }) else {
+            throw DomainError.notFound("project not found")
+        }
+        return p
+    }
+
+    func updateProject(idOrKey: String, input: UpdateProjectInput) throws -> Project {
+        let p = try getProject(idOrKey: idOrKey)
+        guard let idx = projects.firstIndex(where: { $0.id == p.id }) else { throw DomainError.notFound("missing") }
+        if let name = input.name { projects[idx].name = name }
+        if let desc = input.description { projects[idx].description = desc }
+        if let archived = input.isArchived { projects[idx].isArchived = archived }
+        return projects[idx]
+    }
+
+    func archiveProject(idOrKey: String) throws -> Project {
+        try updateProject(idOrKey: idOrKey, input: UpdateProjectInput(isArchived: true))
+    }
+
+    func listColumns(projectIDOrKey: String) throws -> [ProjectColumn] {
+        let p = try getProject(idOrKey: projectIDOrKey)
+        return columns.filter { $0.projectID == p.id }.sorted { $0.position < $1.position }
+    }
+
+    func createColumn(projectIDOrKey: String, name: String, category: ColumnCategory, colorToken: String) throws -> ProjectColumn {
+        let p = try getProject(idOrKey: projectIDOrKey)
+        let c = ProjectColumn(id: UUID().uuidString.lowercased(), projectID: p.id, name: name, category: category, position: 3072, colorToken: colorToken)
+        columns.append(c)
+        return c
+    }
+
+    func updateColumn(id: String, name: String?, category: ColumnCategory?, position: Double?, colorToken: String?) throws -> ProjectColumn {
+        guard let idx = columns.firstIndex(where: { $0.id == id }) else { throw DomainError.notFound("col") }
+        if let name { columns[idx].name = name }
+        if let category { columns[idx].category = category }
+        if let position { columns[idx].position = position }
+        if let colorToken { columns[idx].colorToken = colorToken }
+        return columns[idx]
+    }
+
+    func deleteColumn(id: String) throws { columns.removeAll { $0.id == id } }
+
+    func listIssueTypes(projectIDOrKey: String) throws -> [IssueType] {
+        let p = try getProject(idOrKey: projectIDOrKey)
+        return types.filter { $0.projectID == p.id }
+    }
+
+    func createIssue(_ input: CreateIssueInput) throws -> CreateIssueResult {
+        let p = try getProject(idOrKey: input.projectKeyOrID)
+        let cols = try listColumns(projectIDOrKey: p.id)
+        let col = cols.first { $0.id == input.columnIdentifier || $0.category.rawValue == input.columnIdentifier } ?? cols[0]
+        let num = nextNumber[p.id, default: 1]
+        nextNumber[p.id] = num + 1
+        let now = Date()
+        let issue = CoreDomain.Issue(
+            id: UUID().uuidString.lowercased(),
+            projectID: p.id,
+            projectKey: p.key,
+            number: num,
+            columnID: col.id,
+            title: input.title,
+            bodyMarkdown: input.bodyMarkdown,
+            priority: input.priority,
+            dueDate: input.dueDate,
+            position: Double(num) * 1024,
+            createdAt: now,
+            updatedAt: now
+        )
+        issues.append(issue)
+        for labelName in input.labels {
+            _ = try attachLabel(issueIDOrKey: issue.id, labelNameOrID: labelName)
+        }
+        activities.append(IssueActivity(id: UUID().uuidString.lowercased(), issueID: issue.id, kind: .created, bodyMarkdown: "created", createdAt: now, updatedAt: now))
+        return CreateIssueResult(issue: issue, deduplicated: false)
+    }
+
+    func listIssues(filter: IssueFilter) throws -> [CoreDomain.Issue] {
+        issues.filter { issue in
+            if let proj = filter.projectKeyOrID, issue.projectID != proj && issue.projectKey != proj { return false }
+            if let priority = filter.priority, issue.priority != priority { return false }
+            if let q = filter.query, !q.isEmpty, !issue.title.localizedCaseInsensitiveContains(q) && !issue.bodyMarkdown.localizedCaseInsensitiveContains(q) { return false }
+            if let labelFilter = filter.labelNameOrID {
+                let ids = issueLabels[issue.id] ?? []
+                let matching = labels.filter { ids.contains($0.id) && ($0.id == labelFilter || $0.name == labelFilter) }
+                if matching.isEmpty { return false }
+            }
+            if !filter.includeArchived && issue.archivedAt != nil { return false }
+            return true
+        }
+    }
+
+    func getIssueDetail(idOrKey: String) throws -> IssueDetail {
+        guard let issue = issues.first(where: { $0.id == idOrKey || $0.key.lowercased() == idOrKey.lowercased() }) else {
+            throw DomainError.notFound("issue not found")
+        }
+        let ids = issueLabels[issue.id] ?? []
+        return IssueDetail(
+            issue: issue,
+            labels: labels.filter { ids.contains($0.id) },
+            checklistItems: checklist.filter { $0.issueID == issue.id },
+            links: links.filter { $0.sourceIssueID == issue.id || $0.targetIssueID == issue.id },
+            attachments: attachments.filter { $0.issueID == issue.id },
+            activities: activities.filter { $0.issueID == issue.id },
+            subtasks: issues.filter { $0.parentID == issue.id }
+        )
+    }
+
+    func updateIssue(idOrKey: String, input: UpdateIssueInput) throws -> CoreDomain.Issue {
+        guard let idx = issues.firstIndex(where: { $0.id == idOrKey || $0.key.lowercased() == idOrKey.lowercased() }) else {
+            throw DomainError.notFound("issue")
+        }
+        if let title = input.title { issues[idx].title = title }
+        if let body = input.bodyMarkdown { issues[idx].bodyMarkdown = body }
+        if let col = input.columnIdentifier {
+            let cols = try listColumns(projectIDOrKey: issues[idx].projectID)
+            if let found = cols.first(where: { $0.id == col || $0.category.rawValue == col }) {
+                issues[idx].columnID = found.id
+            }
+        }
+        if let priority = input.priority { issues[idx].priority = priority }
+        if let pos = input.position { issues[idx].position = pos }
+        if let archived = input.isArchived { issues[idx].archivedAt = archived ? Date() : nil }
+        return issues[idx]
+    }
+
+    func moveIssue(idOrKey: String, toColumn: String, position: Double?) throws -> CoreDomain.Issue {
+        try updateIssue(idOrKey: idOrKey, input: UpdateIssueInput(columnIdentifier: toColumn, position: position))
+    }
+
+    func deleteIssue(idOrKey: String) throws {
+        issues.removeAll { $0.id == idOrKey || $0.key.lowercased() == idOrKey.lowercased() }
+    }
+
+    func listLabels(projectIDOrKey: String) throws -> [Label] {
+        let p = try getProject(idOrKey: projectIDOrKey)
+        return labels.filter { $0.projectID == p.id }
+    }
+
+    func createLabel(projectIDOrKey: String, name: String, colorToken: String) throws -> Label {
+        let p = try getProject(idOrKey: projectIDOrKey)
+        let l = Label(id: UUID().uuidString.lowercased(), projectID: p.id, name: name, colorToken: colorToken)
+        labels.append(l)
+        return l
+    }
+
+    func attachLabel(issueIDOrKey: String, labelNameOrID: String) throws -> Label {
+        let detail = try getIssueDetail(idOrKey: issueIDOrKey)
+        let existing = labels.first { $0.projectID == detail.issue.projectID && ($0.id == labelNameOrID || $0.name == labelNameOrID) }
+        let target = try existing ?? createLabel(projectIDOrKey: detail.issue.projectID, name: labelNameOrID, colorToken: "gray")
+        issueLabels[detail.issue.id, default: []].insert(target.id)
+        return target
+    }
+
+    func detachLabel(issueIDOrKey: String, labelNameOrID: String) throws {
+        let detail = try getIssueDetail(idOrKey: issueIDOrKey)
+        let matching = labels.filter { $0.id == labelNameOrID || $0.name == labelNameOrID }.map(\.id)
+        for id in matching {
+            issueLabels[detail.issue.id]?.remove(id)
+        }
+    }
+
+    func addChecklistItem(issueIDOrKey: String, title: String) throws -> IssueChecklistItem {
+        let detail = try getIssueDetail(idOrKey: issueIDOrKey)
+        let item = IssueChecklistItem(id: UUID().uuidString.lowercased(), issueID: detail.issue.id, title: title, isDone: false, position: 1024)
+        checklist.append(item)
+        return item
+    }
+
+    func updateChecklistItem(id: String, title: String?, isDone: Bool?, position: Double?) throws -> IssueChecklistItem {
+        guard let idx = checklist.firstIndex(where: { $0.id == id }) else { throw DomainError.notFound("item") }
+        if let title { checklist[idx].title = title }
+        if let isDone { checklist[idx].isDone = isDone }
+        if let position { checklist[idx].position = position }
+        return checklist[idx]
+    }
+
+    func deleteChecklistItem(id: String) throws { checklist.removeAll { $0.id == id } }
+
+    func addIssueLink(sourceIDOrKey: String, targetIDOrKey: String, kind: IssueLinkKind) throws -> IssueLink {
+        let src = try getIssueDetail(idOrKey: sourceIDOrKey).issue
+        let dst = try getIssueDetail(idOrKey: targetIDOrKey).issue
+        if src.id == dst.id { throw DomainError.selfLinkNotAllowed }
+        let link = IssueLink(id: UUID().uuidString.lowercased(), sourceIssueID: src.id, targetIssueID: dst.id, kind: kind)
+        links.append(link)
+        return link
+    }
+
+    func deleteIssueLink(id: String) throws { links.removeAll { $0.id == id } }
+
+    func addAttachmentMetadata(issueIDOrKey: String, sha256: String, originalName: String, mimeType: String, byteSize: Int64) throws -> IssueAttachment {
+        let detail = try getIssueDetail(idOrKey: issueIDOrKey)
+        let att = IssueAttachment(id: UUID().uuidString.lowercased(), issueID: detail.issue.id, sha256: sha256, originalName: originalName, mimeType: mimeType, byteSize: byteSize, createdAt: Date())
+        attachments.append(att)
+        return att
+    }
+
+    func deleteAttachmentMetadata(id: String) throws { attachments.removeAll { $0.id == id } }
+
+    func allReferencedAttachmentSHA256s() throws -> Set<String> { Set(attachments.map(\.sha256)) }
+
+    func addComment(issueIDOrKey: String, bodyMarkdown: String) throws -> IssueActivity {
+        let detail = try getIssueDetail(idOrKey: issueIDOrKey)
+        let now = Date()
+        let act = IssueActivity(id: UUID().uuidString.lowercased(), issueID: detail.issue.id, kind: .comment, bodyMarkdown: bodyMarkdown, createdAt: now, updatedAt: now)
+        activities.append(act)
+        return act
+    }
+
+    func updateComment(id: String, bodyMarkdown: String) throws -> IssueActivity {
+        guard let idx = activities.firstIndex(where: { $0.id == id }) else { throw DomainError.notFound("comment") }
+        activities[idx].bodyMarkdown = bodyMarkdown
+        return activities[idx]
+    }
+
+    func deleteComment(id: String) throws { activities.removeAll { $0.id == id } }
+}
+
 private enum MockFailure: LocalizedError {
     case boom
     var errorDescription: String? { "mock failure" }
@@ -19,33 +327,85 @@ private enum MockFailure: LocalizedError {
 @Suite("AppStore")
 @MainActor
 struct AppStoreTests {
-    @Test("configures directory and refreshes status")
-    func configureAndRefresh() {
-        let sample = DatabaseStatus(
-            databasePath: "/tmp/localplan.sqlite",
-            schemaVersion: "v0_meta",
-            sqliteVersion: "3.54.0",
-            journalMode: "wal",
-            foreignKeysEnabled: true,
-            busyTimeoutMilliseconds: 5000,
-            fts5Enabled: true
-        )
-        let store = AppStore { _ in MockStatusProvider(result: .success(sample)) }
+    private let sampleStatus = DatabaseStatus(
+        databasePath: "/tmp/localplan.sqlite",
+        schemaVersion: "v1_core_schema",
+        sqliteVersion: "3.54.0",
+        journalMode: "wal",
+        foreignKeysEnabled: true,
+        busyTimeoutMilliseconds: 5000,
+        fts5Enabled: true
+    )
 
-        let dir = URL(fileURLWithPath: "/tmp/data", isDirectory: true)
-        store.send(.configureDataDirectory(dir))
+    @Test("configures directory, manages projects/issues/details, and handles external changes")
+    func fullWorkflow() async throws {
+        let repo = InMemoryWorkspaceRepository()
+        let observer = MockObserver()
+        let attachments = MockAttachmentManager()
 
-        #expect(store.dataDirectoryURL == dir.standardizedFileURL)
-        #expect(store.databaseStatus == sample)
-        #expect(store.errorMessage == nil)
+        let store = AppStore { _ in
+            WorkspaceSession(
+                statusProvider: MockStatusProvider(result: .success(self.sampleStatus)),
+                repository: repo,
+                attachments: attachments,
+                changeObserver: observer
+            )
+        }
 
-        store.send(.refreshStatus)
-        #expect(store.databaseStatus == sample)
+        store.send(.configureDataDirectory(URL(fileURLWithPath: "/tmp/data", isDirectory: true)))
+        #expect(store.databaseStatus == sampleStatus)
+        #expect(store.projects.isEmpty)
+
+        // Create project
+        store.send(.createProject(CreateProjectInput(key: "LP", name: "LocalPlan")))
+        #expect(store.projects.count == 1)
+        #expect(store.selectedProject?.key == "LP")
+        #expect(store.columns.count == 2)
+
+        // Create & move issue
+        store.send(.createIssue(CreateIssueInput(projectKeyOrID: "LP", title: "Alpha", priority: .high, labels: ["mvp"])))
+        #expect(store.issues.count == 1)
+        let issueID = try #require(store.selectedIssueID)
+        store.send(.moveIssue(idOrKey: issueID, toColumn: "in_progress", position: 2048))
+        #expect(store.issues.first?.columnID.hasSuffix("-prog") == true)
+
+        // Checklist, attachment, comment
+        store.send(.addChecklistItem(issueIDOrKey: issueID, title: "Verify UI"))
+        let itemID = try #require(store.selectedIssueDetail?.checklistItems.first?.id)
+        store.send(.toggleChecklistItem(id: itemID, isDone: true))
+        #expect(store.selectedIssueDetail?.checklistItems.first?.isDone == true)
+
+        store.send(.attachFile(issueIDOrKey: issueID, fileURL: URL(fileURLWithPath: "/tmp/note.txt")))
+        #expect(store.selectedIssueDetail?.attachments.count == 1)
+        store.send(.runAttachmentGC)
+        #expect(store.lastGCReport?.deletedCount == 1)
+
+        store.send(.addComment(issueIDOrKey: issueID, body: "メモ"))
+        #expect(store.selectedIssueDetail?.activities.contains { $0.kind == .comment } == true)
+
+        // Filter
+        store.send(.setSearchQuery("NonExistent"))
+        #expect(store.issues.isEmpty)
+        store.send(.clearFilters)
+        #expect(store.issues.count == 1)
+
+        // External DB change reloads workspace
+        _ = try repo.createIssue(CreateIssueInput(projectKeyOrID: "LP", title: "From CLI"))
+        observer.trigger()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(store.issues.count == 2)
     }
 
     @Test("records error message and clears on dismissError")
     func errorHandling() {
-        let store = AppStore { _ in MockStatusProvider(result: .failure(MockFailure.boom)) }
+        let store = AppStore { _ in
+            WorkspaceSession(
+                statusProvider: MockStatusProvider(result: .failure(MockFailure.boom)),
+                repository: InMemoryWorkspaceRepository(),
+                attachments: MockAttachmentManager(),
+                changeObserver: nil
+            )
+        }
         store.send(.configureDataDirectory(URL(fileURLWithPath: "/tmp/bad", isDirectory: true)))
 
         #expect(store.databaseStatus == nil)
