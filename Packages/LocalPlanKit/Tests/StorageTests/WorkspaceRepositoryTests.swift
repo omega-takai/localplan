@@ -34,7 +34,7 @@ struct WorkspaceRepositoryTests {
         #expect(try v0.fetchStatus().schemaVersion == "v0_meta")
 
         let upgraded = try AppDatabase.open(layout: layout)
-        #expect(try upgraded.fetchStatus().schemaVersion == "v2_planning_and_fts5")
+        #expect(try upgraded.fetchStatus().schemaVersion == "v3_knowledge_and_events")
 
         let backups = try FileManager.default.contentsOfDirectory(
             at: layout.backupsDirectoryURL,
@@ -56,7 +56,7 @@ struct WorkspaceRepositoryTests {
         let currentPhase = try upgraded.dbWriter.read { db in
             try String.fetchOne(db, sql: "SELECT value FROM app_meta WHERE key = 'schema_phase'")
         }
-        #expect(currentPhase == "phase2")
+        #expect(currentPhase == "phase3")
     }
 
     @Test("full CRUD, numbering, idempotency, links, checklist, labels, attachments, and activities")

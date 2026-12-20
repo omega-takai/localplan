@@ -110,4 +110,40 @@ public protocol WorkspaceRepository: Sendable {
         filter: IssueFilter
     ) throws -> SavedView
     func deleteSavedView(id: String) throws
+
+    // Docs
+    func listDocuments(projectIDOrKey: String, query: String?) throws -> [Document]
+    func getDocumentDetail(id: String) throws -> DocumentDetail
+    func createDocument(
+        projectIDOrKey: String,
+        parentID: String?,
+        title: String,
+        bodyMarkdown: String
+    ) throws -> Document
+    func updateDocument(
+        id: String,
+        title: String?,
+        bodyMarkdown: String?,
+        parentID: String?,
+        clearParent: Bool
+    ) throws -> Document
+    func restoreDocumentRevision(documentID: String, revisionID: String) throws -> Document
+    func deleteDocument(id: String) throws
+    func linkDocumentIssue(documentID: String, issueIDOrKey: String) throws
+    func unlinkDocumentIssue(documentID: String, issueIDOrKey: String) throws
+
+    // Notes
+    func listNoteBoards(projectIDOrKey: String) throws -> [NoteBoard]
+    func createNoteBoard(projectIDOrKey: String, title: String) throws -> NoteBoard
+    func updateNoteBoard(id: String, title: String?, nodes: [NoteStickyNode]?) throws -> NoteBoard
+    func deleteNoteBoard(id: String) throws
+
+    // Workspace Events
+    func listWorkspaceEvents(
+        afterSeq: Int64,
+        projectIDOrKey: String?,
+        eventTypes: [String]?,
+        limit: Int
+    ) throws -> [WorkspaceEvent]
+    func latestWorkspaceEventSeq() throws -> Int64
 }

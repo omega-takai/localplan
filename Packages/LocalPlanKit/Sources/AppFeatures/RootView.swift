@@ -352,6 +352,12 @@ public struct RootView: View {
                     TimelineView()
                 case .calendar:
                     CalendarBoardView()
+                case .docs, .notes, .dashboard:
+                    ContentUnavailableView(
+                        "\(store.viewMode.title) ビュー準備中",
+                        systemImage: store.viewMode.systemImageName
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }

@@ -24,6 +24,75 @@ private struct WorkspaceDump: Codable, Sendable {
     let activities: [IssueActivity]
     let customFieldValues: [IssueCustomFieldValue]
     let savedViews: [SavedView]
+    let documents: [Document]
+    let documentRevisions: [DocumentRevision]
+    let documentIssueLinks: [DocumentIssueLink]
+    let noteBoards: [NoteBoard]
+
+    init(
+        projects: [Project],
+        columns: [ProjectColumn],
+        issueTypes: [IssueType],
+        cycles: [Cycle],
+        initiatives: [Initiative],
+        customFields: [CustomField],
+        issues: [Issue],
+        labels: [Label],
+        issueLabels: [IssueLabelRow],
+        checklistItems: [IssueChecklistItem],
+        links: [IssueLink],
+        attachments: [IssueAttachment],
+        activities: [IssueActivity],
+        customFieldValues: [IssueCustomFieldValue],
+        savedViews: [SavedView],
+        documents: [Document] = [],
+        documentRevisions: [DocumentRevision] = [],
+        documentIssueLinks: [DocumentIssueLink] = [],
+        noteBoards: [NoteBoard] = []
+    ) {
+        self.projects = projects
+        self.columns = columns
+        self.issueTypes = issueTypes
+        self.cycles = cycles
+        self.initiatives = initiatives
+        self.customFields = customFields
+        self.issues = issues
+        self.labels = labels
+        self.issueLabels = issueLabels
+        self.checklistItems = checklistItems
+        self.links = links
+        self.attachments = attachments
+        self.activities = activities
+        self.customFieldValues = customFieldValues
+        self.savedViews = savedViews
+        self.documents = documents
+        self.documentRevisions = documentRevisions
+        self.documentIssueLinks = documentIssueLinks
+        self.noteBoards = noteBoards
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        projects = try c.decode([Project].self, forKey: .projects)
+        columns = try c.decode([ProjectColumn].self, forKey: .columns)
+        issueTypes = try c.decode([IssueType].self, forKey: .issueTypes)
+        cycles = try c.decode([Cycle].self, forKey: .cycles)
+        initiatives = try c.decode([Initiative].self, forKey: .initiatives)
+        customFields = try c.decode([CustomField].self, forKey: .customFields)
+        issues = try c.decode([Issue].self, forKey: .issues)
+        labels = try c.decode([Label].self, forKey: .labels)
+        issueLabels = try c.decode([IssueLabelRow].self, forKey: .issueLabels)
+        checklistItems = try c.decode([IssueChecklistItem].self, forKey: .checklistItems)
+        links = try c.decode([IssueLink].self, forKey: .links)
+        attachments = try c.decode([IssueAttachment].self, forKey: .attachments)
+        activities = try c.decode([IssueActivity].self, forKey: .activities)
+        customFieldValues = try c.decode([IssueCustomFieldValue].self, forKey: .customFieldValues)
+        savedViews = try c.decode([SavedView].self, forKey: .savedViews)
+        documents = try c.decodeIfPresent([Document].self, forKey: .documents) ?? []
+        documentRevisions = try c.decodeIfPresent([DocumentRevision].self, forKey: .documentRevisions) ?? []
+        documentIssueLinks = try c.decodeIfPresent([DocumentIssueLink].self, forKey: .documentIssueLinks) ?? []
+        noteBoards = try c.decodeIfPresent([NoteBoard].self, forKey: .noteBoards) ?? []
+    }
 }
 
 public final class WorkspaceExporter: WorkspaceExporting, Sendable {
@@ -338,8 +407,70 @@ public final class WorkspaceExporter: WorkspaceExporting, Sendable {
                 )
             }
 
+            // Two-pass insert for hierarchical documents
+            for doc in dump.documents {
+                try db.execute(
+                    sql: """
+                    INSERT OR REPLACE INTO document (id, project_id, parent_id, title, body_markdown, position, created_at, updated_at)
+                    VALUES (?, ?, NULL, ?, ?, ?, ?, ?)
+                    """,
+                    arguments: [
+                        doc.id, doc.projectID, doc.title, doc.bodyMarkdown, doc.position,
+                        DateFormatting.string(from: doc.createdAt),
+                        DateFormatting.string(from: doc.updatedAt)
+                    ]
+                )
+            }
+            for doc in dump.documents {
+                if let parentID = doc.parentID {
+                    try db.execute(
+                        sql: "UPDATE document SET parent_id = ? WHERE id = ?",
+                        arguments: [parentID, doc.id]
+                    )
+                }
+            }
+
+            for rev in dump.documentRevisions {
+                try db.execute(
+                    sql: """
+                    INSERT OR REPLACE INTO document_revision (id, document_id, revision_number, title, body_markdown, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    arguments: [
+                        rev.id, rev.documentID, rev.revisionNumber, rev.title, rev.bodyMarkdown,
+                        DateFormatting.string(from: rev.createdAt)
+                    ]
+                )
+            }
+
+            for dlink in dump.documentIssueLinks {
+                try db.execute(
+                    sql: """
+                    INSERT OR REPLACE INTO document_issue_link (document_id, issue_id)
+                    VALUES (?, ?)
+                    """,
+                    arguments: [dlink.documentID, dlink.issueID]
+                )
+            }
+
+            for board in dump.noteBoards {
+                let nodesJSON = String(decoding: (try? JSONEncoder().encode(board.nodes)) ?? Data("[]".utf8), as: UTF8.self)
+                try db.execute(
+                    sql: """
+                    INSERT OR REPLACE INTO note_board (id, project_id, title, nodes_json, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    arguments: [
+                        board.id, board.projectID, board.title, nodesJSON,
+                        DateFormatting.string(from: board.createdAt),
+                        DateFormatting.string(from: board.updatedAt)
+                    ]
+                )
+            }
+
             try db.execute(sql: "INSERT INTO issue_fts(issue_fts) VALUES('rebuild')")
             try db.execute(sql: "INSERT INTO activity_fts(activity_fts) VALUES('rebuild')")
+            try db.execute(sql: "INSERT INTO document_fts(document_fts) VALUES('rebuild')")
         }
 
         notifier?.notifyDatabaseDidChange()
@@ -504,7 +635,7 @@ public final class WorkspaceExporter: WorkspaceExporting, Sendable {
     // MARK: - Helpers
 
     private func readWorkspaceDump() throws -> (String, WorkspaceDump) {
-        let schemaVersion = (try? database.fetchStatus().schemaVersion) ?? "v2_planning_and_fts5"
+        let schemaVersion = (try? database.fetchStatus().schemaVersion) ?? "v3_knowledge_and_events"
         let dump = try database.dbWriter.read { db -> WorkspaceDump in
             let projects = try Row.fetchAll(db, sql: "SELECT * FROM project ORDER BY key ASC").map { row in
                 Project(
@@ -627,6 +758,34 @@ public final class WorkspaceExporter: WorkspaceExporting, Sendable {
                 )
             }
 
+            let documents = try Row.fetchAll(db, sql: "SELECT * FROM document ORDER BY position ASC").map { row in
+                Document(
+                    id: row["id"], projectID: row["project_id"], parentID: row["parent_id"],
+                    title: row["title"], bodyMarkdown: row["body_markdown"], position: row["position"],
+                    createdAt: DateFormatting.parse(row["created_at"]) ?? Date(timeIntervalSince1970: 0),
+                    updatedAt: DateFormatting.parse(row["updated_at"]) ?? Date(timeIntervalSince1970: 0)
+                )
+            }
+            let documentRevisions = try Row.fetchAll(db, sql: "SELECT * FROM document_revision ORDER BY revision_number ASC").map { row in
+                DocumentRevision(
+                    id: row["id"], documentID: row["document_id"], revisionNumber: row["revision_number"],
+                    title: row["title"], bodyMarkdown: row["body_markdown"],
+                    createdAt: DateFormatting.parse(row["created_at"]) ?? Date(timeIntervalSince1970: 0)
+                )
+            }
+            let documentIssueLinks = try Row.fetchAll(db, sql: "SELECT * FROM document_issue_link").map { row in
+                DocumentIssueLink(documentID: row["document_id"], issueID: row["issue_id"])
+            }
+            let noteBoards = try Row.fetchAll(db, sql: "SELECT * FROM note_board").map { row in
+                let nodesJSON: String = row["nodes_json"]
+                let nodes = (try? JSONDecoder().decode([NoteStickyNode].self, from: Data(nodesJSON.utf8))) ?? []
+                return NoteBoard(
+                    id: row["id"], projectID: row["project_id"], title: row["title"], nodes: nodes,
+                    createdAt: DateFormatting.parse(row["created_at"]) ?? Date(timeIntervalSince1970: 0),
+                    updatedAt: DateFormatting.parse(row["updated_at"]) ?? Date(timeIntervalSince1970: 0)
+                )
+            }
+
             return WorkspaceDump(
                 projects: projects,
                 columns: columns,
@@ -642,7 +801,11 @@ public final class WorkspaceExporter: WorkspaceExporting, Sendable {
                 attachments: attachments,
                 activities: activities,
                 customFieldValues: customFieldValues,
-                savedViews: savedViews
+                savedViews: savedViews,
+                documents: documents,
+                documentRevisions: documentRevisions,
+                documentIssueLinks: documentIssueLinks,
+                noteBoards: noteBoards
             )
         }
         return (schemaVersion, dump)

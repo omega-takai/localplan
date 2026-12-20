@@ -121,11 +121,20 @@ public final class AppDatabase: Sendable {
         return migrator
     }
 
+    public static func makeV2Migrator() -> DatabaseMigrator {
+        var migrator = DatabaseMigrator()
+        registerV0Migration(into: &migrator)
+        registerV1Migration(into: &migrator)
+        registerV2Migration(into: &migrator)
+        return migrator
+    }
+
     public static func makeMigrator() -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
         registerV0Migration(into: &migrator)
         registerV1Migration(into: &migrator)
         registerV2Migration(into: &migrator)
+        registerV3Migration(into: &migrator)
         return migrator
     }
 
@@ -391,6 +400,99 @@ public final class AppDatabase: Sendable {
             try db.execute(
                 sql: "INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)",
                 arguments: ["schema_phase", "phase2"]
+            )
+        }
+    }
+
+    private static func registerV3Migration(into migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("v3_knowledge_and_events") { db in
+            // Docs (hierarchical Markdown)
+            try db.create(table: "document") { t in
+                t.column("id", .text).primaryKey().notNull()
+                t.column("project_id", .text).notNull().references("project", onDelete: .cascade)
+                t.column("parent_id", .text).references("document", onDelete: .setNull)
+                t.column("title", .text).notNull()
+                t.column("body_markdown", .text).notNull().defaults(to: "")
+                t.column("position", .double).notNull().defaults(to: 1024.0)
+                t.column("created_at", .text).notNull()
+                t.column("updated_at", .text).notNull()
+            }
+            try db.create(index: "idx_document_project_parent_pos", on: "document", columns: ["project_id", "parent_id", "position"])
+
+            try db.create(table: "document_revision") { t in
+                t.column("id", .text).primaryKey().notNull()
+                t.column("document_id", .text).notNull().references("document", onDelete: .cascade)
+                t.column("revision_number", .integer).notNull()
+                t.column("title", .text).notNull()
+                t.column("body_markdown", .text).notNull()
+                t.column("created_at", .text).notNull()
+                t.uniqueKey(["document_id", "revision_number"])
+            }
+            try db.create(index: "idx_document_revision_doc", on: "document_revision", columns: ["document_id", "revision_number"])
+
+            try db.create(table: "document_issue_link") { t in
+                t.column("document_id", .text).notNull().references("document", onDelete: .cascade)
+                t.column("issue_id", .text).notNull().references("issue", onDelete: .cascade)
+                t.primaryKey(["document_id", "issue_id"])
+            }
+
+            // External-content FTS5 for Documents (trigram tokenizer for Japanese)
+            try db.execute(sql: """
+                CREATE VIRTUAL TABLE document_fts USING fts5(
+                    title,
+                    body_markdown,
+                    content='document',
+                    content_rowid='rowid',
+                    tokenize='trigram'
+                );
+
+                CREATE TRIGGER document_fts_ai AFTER INSERT ON document BEGIN
+                    INSERT INTO document_fts(rowid, title, body_markdown)
+                    VALUES (new.rowid, new.title, new.body_markdown);
+                END;
+
+                CREATE TRIGGER document_fts_ad AFTER DELETE ON document BEGIN
+                    INSERT INTO document_fts(document_fts, rowid, title, body_markdown)
+                    VALUES ('delete', old.rowid, old.title, old.body_markdown);
+                END;
+
+                CREATE TRIGGER document_fts_au AFTER UPDATE OF title, body_markdown ON document BEGIN
+                    INSERT INTO document_fts(document_fts, rowid, title, body_markdown)
+                    VALUES ('delete', old.rowid, old.title, old.body_markdown);
+                    INSERT INTO document_fts(rowid, title, body_markdown)
+                    VALUES (new.rowid, new.title, new.body_markdown);
+                END;
+
+                INSERT INTO document_fts(document_fts) VALUES('rebuild');
+                """)
+
+            // Notes (sticky canvas boards)
+            try db.create(table: "note_board") { t in
+                t.column("id", .text).primaryKey().notNull()
+                t.column("project_id", .text).notNull().references("project", onDelete: .cascade)
+                t.column("title", .text).notNull()
+                t.column("nodes_json", .text).notNull().defaults(to: "[]")
+                t.column("created_at", .text).notNull()
+                t.column("updated_at", .text).notNull()
+            }
+            try db.create(index: "idx_note_board_project", on: "note_board", columns: ["project_id"])
+
+            // Local workspace event log (for localplan watch)
+            try db.create(table: "workspace_event") { t in
+                t.autoIncrementedPrimaryKey("seq")
+                t.column("event_type", .text).notNull()
+                t.column("entity_type", .text).notNull()
+                t.column("entity_id", .text).notNull()
+                t.column("project_id", .text)
+                t.column("payload_json", .text).notNull().defaults(to: "{}")
+                t.column("created_at", .text).notNull()
+            }
+            try db.create(index: "idx_workspace_event_project_seq", on: "workspace_event", columns: ["project_id", "seq"])
+            try db.create(index: "idx_workspace_event_created_at", on: "workspace_event", columns: ["created_at"])
+
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)",
+                arguments: ["schema_phase", "phase3"]
             )
         }
     }

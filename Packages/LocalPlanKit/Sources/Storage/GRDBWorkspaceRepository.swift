@@ -70,6 +70,16 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
                 )
             }
 
+            try Self.recordEvent(
+                in: db,
+                eventType: "project.created",
+                entityType: "project",
+                entityID: projectID,
+                projectID: projectID,
+                payload: ["key": key, "name": name],
+                now: now
+            )
+
             return Project(
                 id: projectID,
                 key: key,
@@ -391,6 +401,16 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
                 updatedAt: now,
                 archivedAt: nil
             )
+            try Self.recordEvent(
+                in: db,
+                eventType: "issue.created",
+                entityType: "issue",
+                entityID: issueID,
+                projectID: project.id,
+                payload: ["key": "\(project.key)-\(number)", "title": title, "columnId": column.id],
+                now: now
+            )
+
             return CreateIssueResult(issue: created, deduplicated: false)
         }
 
@@ -694,6 +714,25 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
                     now: now,
                     in: db
                 )
+                try Self.recordEvent(
+                    in: db,
+                    eventType: "issue.moved",
+                    entityType: "issue",
+                    entityID: issue.id,
+                    projectID: issue.projectID,
+                    payload: ["key": issue.key, "fromColumnId": oldColumnID, "toColumnId": issue.columnID],
+                    now: now
+                )
+            } else {
+                try Self.recordEvent(
+                    in: db,
+                    eventType: "issue.updated",
+                    entityType: "issue",
+                    entityID: issue.id,
+                    projectID: issue.projectID,
+                    payload: ["key": issue.key, "title": issue.title],
+                    now: now
+                )
             }
 
             return issue
@@ -733,6 +772,15 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
         try database.dbWriter.write { db in
             let issue = try Self.resolveIssue(idOrKey: idOrKey, in: db)
             try db.execute(sql: "DELETE FROM issue WHERE id = ?", arguments: [issue.id])
+            try Self.recordEvent(
+                in: db,
+                eventType: "issue.deleted",
+                entityType: "issue",
+                entityID: issue.id,
+                projectID: issue.projectID,
+                payload: ["key": issue.key],
+                now: Date()
+            )
         }
         notifier?.notifyDatabaseDidChange()
     }
@@ -986,7 +1034,7 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
         let activity = try database.dbWriter.write { db -> IssueActivity in
             let issue = try Self.resolveIssue(idOrKey: issueIDOrKey, in: db)
             let now = Date()
-            return try Self.insertActivity(
+            let createdActivity = try Self.insertActivity(
                 issueID: issue.id,
                 kind: .comment,
                 bodyMarkdown: trimmed,
@@ -994,6 +1042,16 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
                 now: now,
                 in: db
             )
+            try Self.recordEvent(
+                in: db,
+                eventType: "comment.created",
+                entityType: "comment",
+                entityID: createdActivity.id,
+                projectID: issue.projectID,
+                payload: ["issueId": issue.id, "issueKey": issue.key],
+                now: now
+            )
+            return createdActivity
         }
         notifier?.notifyDatabaseDidChange()
         return activity
@@ -1084,6 +1142,15 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
                     DateFormatting.string(from: endDate),
                     status.rawValue, nowText, nowText
                 ]
+            )
+            try Self.recordEvent(
+                in: db,
+                eventType: "cycle.created",
+                entityType: "cycle",
+                entityID: id,
+                projectID: project.id,
+                payload: ["name": trimmed, "status": status.rawValue],
+                now: now
             )
             return Cycle(
                 id: id,
@@ -1187,6 +1254,15 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
             try db.execute(
                 sql: "UPDATE cycle SET status = ?, updated_at = ? WHERE id = ?",
                 arguments: [CycleStatus.completed.rawValue, nowText, fromCycleID]
+            )
+            try Self.recordEvent(
+                in: db,
+                eventType: "cycle.rollover",
+                entityType: "cycle",
+                entityID: fromCycleID,
+                projectID: fromCycle.projectID,
+                payload: ["fromCycleId": fromCycleID, "toCycleId": toCycleID, "movedIssueCount": "\(movedCount)"],
+                now: Date()
             )
             return CycleRolloverResult(
                 fromCycleID: fromCycleID,
@@ -1468,7 +1544,507 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
         notifier?.notifyDatabaseDidChange()
     }
 
+    // MARK: - Docs
+
+    public func listDocuments(projectIDOrKey: String, query: String?) throws -> [Document] {
+        try database.dbWriter.read { db in
+            let project = try Self.resolveProject(idOrKey: projectIDOrKey, in: db)
+            let trimmed = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if trimmed.isEmpty {
+                let rows = try Row.fetchAll(
+                    db,
+                    sql: "SELECT * FROM document WHERE project_id = ? ORDER BY position ASC, created_at ASC",
+                    arguments: [project.id]
+                )
+                return rows.map(Self.mapDocument)
+            }
+
+            if trimmed.count >= 3 {
+                let phrase = Self.fts5Phrase(trimmed)
+                let rows = try Row.fetchAll(
+                    db,
+                    sql: """
+                    SELECT d.* FROM document d
+                    WHERE d.project_id = ?
+                      AND d.rowid IN (SELECT rowid FROM document_fts WHERE document_fts MATCH ?)
+                    ORDER BY d.updated_at DESC
+                    """,
+                    arguments: [project.id, phrase]
+                )
+                return rows.map(Self.mapDocument)
+            } else {
+                let pattern = "%\(trimmed)%"
+                let rows = try Row.fetchAll(
+                    db,
+                    sql: """
+                    SELECT * FROM document
+                    WHERE project_id = ? AND (title LIKE ? OR body_markdown LIKE ?)
+                    ORDER BY updated_at DESC
+                    """,
+                    arguments: [project.id, pattern, pattern]
+                )
+                return rows.map(Self.mapDocument)
+            }
+        }
+    }
+
+    public func getDocumentDetail(id: String) throws -> DocumentDetail {
+        try database.dbWriter.read { db in
+            guard let row = try Row.fetchOne(db, sql: "SELECT * FROM document WHERE id = ?", arguments: [id]) else {
+                throw DomainError.notFound("Document '\(id)' が見つかりません。")
+            }
+            let doc = Self.mapDocument(row)
+            let revRows = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM document_revision WHERE document_id = ? ORDER BY revision_number DESC",
+                arguments: [id]
+            )
+            let issueRows = try Row.fetchAll(
+                db,
+                sql: """
+                SELECT i.*, p.key AS project_key
+                FROM issue i
+                JOIN project p ON p.id = i.project_id
+                JOIN document_issue_link dil ON dil.issue_id = i.id
+                WHERE dil.document_id = ?
+                ORDER BY i.number ASC
+                """,
+                arguments: [id]
+            )
+            return DocumentDetail(
+                document: doc,
+                revisions: revRows.map(Self.mapDocumentRevision),
+                linkedIssues: issueRows.map(Self.mapIssue)
+            )
+        }
+    }
+
+    public func createDocument(
+        projectIDOrKey: String,
+        parentID: String?,
+        title: String,
+        bodyMarkdown: String
+    ) throws -> Document {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw DomainError.invalidInput("ドキュメントタイトルは必須です。")
+        }
+        let doc = try database.dbWriter.write { db -> Document in
+            let project = try Self.resolveProject(idOrKey: projectIDOrKey, in: db)
+            if let parentID {
+                let exists = try Int.fetchOne(
+                    db,
+                    sql: "SELECT COUNT(*) FROM document WHERE id = ? AND project_id = ?",
+                    arguments: [parentID, project.id]
+                ) ?? 0
+                guard exists > 0 else {
+                    throw DomainError.notFound("親ドキュメント '\(parentID)' が見つかりません。")
+                }
+            }
+            let lastPos = try Double.fetchOne(
+                db,
+                sql: "SELECT MAX(position) FROM document WHERE project_id = ?",
+                arguments: [project.id]
+            )
+            let position = PositionOrdering.appendPosition(after: lastPos)
+            let now = Date()
+            let nowText = DateFormatting.string(from: now)
+            let id = UUID().uuidString.lowercased()
+            try db.execute(
+                sql: """
+                INSERT INTO document (id, project_id, parent_id, title, body_markdown, position, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                arguments: [id, project.id, parentID, trimmed, bodyMarkdown, position, nowText, nowText]
+            )
+            try Self.recordEvent(
+                in: db,
+                eventType: "document.created",
+                entityType: "document",
+                entityID: id,
+                projectID: project.id,
+                payload: ["title": trimmed],
+                now: now
+            )
+            return Document(
+                id: id,
+                projectID: project.id,
+                parentID: parentID,
+                title: trimmed,
+                bodyMarkdown: bodyMarkdown,
+                position: position,
+                createdAt: now,
+                updatedAt: now
+            )
+        }
+        notifier?.notifyDatabaseDidChange()
+        return doc
+    }
+
+    public func updateDocument(
+        id: String,
+        title: String?,
+        bodyMarkdown: String?,
+        parentID: String?,
+        clearParent: Bool
+    ) throws -> Document {
+        let updated = try database.dbWriter.write { db -> Document in
+            guard let row = try Row.fetchOne(db, sql: "SELECT * FROM document WHERE id = ?", arguments: [id]) else {
+                throw DomainError.notFound("Document '\(id)' が見つかりません。")
+            }
+            let previous = Self.mapDocument(row)
+            var next = previous
+            var contentChanged = false
+
+            if let title {
+                let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    throw DomainError.invalidInput("ドキュメントタイトルは空にできません。")
+                }
+                if trimmed != previous.title {
+                    contentChanged = true
+                }
+                next.title = trimmed
+            }
+            if let bodyMarkdown {
+                if bodyMarkdown != previous.bodyMarkdown {
+                    contentChanged = true
+                }
+                next.bodyMarkdown = bodyMarkdown
+            }
+            if clearParent {
+                next.parentID = nil
+            } else if let parentID {
+                guard parentID != id else {
+                    throw DomainError.invalidInput("ドキュメント自身を親に設定できません。")
+                }
+                let exists = try Int.fetchOne(
+                    db,
+                    sql: "SELECT COUNT(*) FROM document WHERE id = ? AND project_id = ?",
+                    arguments: [parentID, previous.projectID]
+                ) ?? 0
+                guard exists > 0 else {
+                    throw DomainError.notFound("親ドキュメント '\(parentID)' が見つかりません。")
+                }
+                next.parentID = parentID
+            }
+
+            let now = Date()
+            let nowText = DateFormatting.string(from: now)
+            if contentChanged {
+                try Self.insertDocumentRevision(for: previous, now: now, in: db)
+            }
+            next.updatedAt = now
+
+            try db.execute(
+                sql: """
+                UPDATE document
+                SET parent_id = ?, title = ?, body_markdown = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                arguments: [next.parentID, next.title, next.bodyMarkdown, nowText, id]
+            )
+            try Self.recordEvent(
+                in: db,
+                eventType: "document.updated",
+                entityType: "document",
+                entityID: id,
+                projectID: next.projectID,
+                payload: ["title": next.title],
+                now: now
+            )
+            return next
+        }
+        notifier?.notifyDatabaseDidChange()
+        return updated
+    }
+
+    public func restoreDocumentRevision(documentID: String, revisionID: String) throws -> Document {
+        let restored = try database.dbWriter.write { db -> Document in
+            guard let docRow = try Row.fetchOne(db, sql: "SELECT * FROM document WHERE id = ?", arguments: [documentID]) else {
+                throw DomainError.notFound("Document '\(documentID)' が見つかりません。")
+            }
+            guard let revRow = try Row.fetchOne(
+                db,
+                sql: "SELECT * FROM document_revision WHERE id = ? AND document_id = ?",
+                arguments: [revisionID, documentID]
+            ) else {
+                throw DomainError.notFound("DocumentRevision '\(revisionID)' が見つかりません。")
+            }
+            var doc = Self.mapDocument(docRow)
+            let rev = Self.mapDocumentRevision(revRow)
+            let now = Date()
+
+            try Self.insertDocumentRevision(for: doc, now: now, in: db)
+            doc.title = rev.title
+            doc.bodyMarkdown = rev.bodyMarkdown
+            doc.updatedAt = now
+
+            try db.execute(
+                sql: "UPDATE document SET title = ?, body_markdown = ?, updated_at = ? WHERE id = ?",
+                arguments: [doc.title, doc.bodyMarkdown, DateFormatting.string(from: now), doc.id]
+            )
+            try Self.recordEvent(
+                in: db,
+                eventType: "document.updated",
+                entityType: "document",
+                entityID: doc.id,
+                projectID: doc.projectID,
+                payload: ["title": doc.title, "restoredRevision": "\(rev.revisionNumber)"],
+                now: now
+            )
+            return doc
+        }
+        notifier?.notifyDatabaseDidChange()
+        return restored
+    }
+
+    public func deleteDocument(id: String) throws {
+        try database.dbWriter.write { db in
+            guard let row = try Row.fetchOne(db, sql: "SELECT project_id FROM document WHERE id = ?", arguments: [id]) else {
+                throw DomainError.notFound("Document '\(id)' が見つかりません。")
+            }
+            let projectID: String = row["project_id"]
+            try db.execute(sql: "DELETE FROM document WHERE id = ?", arguments: [id])
+            try Self.recordEvent(
+                in: db,
+                eventType: "document.deleted",
+                entityType: "document",
+                entityID: id,
+                projectID: projectID,
+                payload: [:],
+                now: Date()
+            )
+        }
+        notifier?.notifyDatabaseDidChange()
+    }
+
+    public func linkDocumentIssue(documentID: String, issueIDOrKey: String) throws {
+        try database.dbWriter.write { db in
+            guard let docRow = try Row.fetchOne(db, sql: "SELECT id FROM document WHERE id = ?", arguments: [documentID]) else {
+                throw DomainError.notFound("Document '\(documentID)' が見つかりません。")
+            }
+            _ = docRow
+            let issue = try Self.resolveIssue(idOrKey: issueIDOrKey, in: db)
+            try db.execute(
+                sql: "INSERT OR IGNORE INTO document_issue_link (document_id, issue_id) VALUES (?, ?)",
+                arguments: [documentID, issue.id]
+            )
+        }
+        notifier?.notifyDatabaseDidChange()
+    }
+
+    public func unlinkDocumentIssue(documentID: String, issueIDOrKey: String) throws {
+        try database.dbWriter.write { db in
+            let issue = try Self.resolveIssue(idOrKey: issueIDOrKey, in: db)
+            try db.execute(
+                sql: "DELETE FROM document_issue_link WHERE document_id = ? AND issue_id = ?",
+                arguments: [documentID, issue.id]
+            )
+        }
+        notifier?.notifyDatabaseDidChange()
+    }
+
+    // MARK: - Notes
+
+    public func listNoteBoards(projectIDOrKey: String) throws -> [NoteBoard] {
+        try database.dbWriter.read { db in
+            let project = try Self.resolveProject(idOrKey: projectIDOrKey, in: db)
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM note_board WHERE project_id = ? ORDER BY created_at ASC",
+                arguments: [project.id]
+            )
+            return rows.map(Self.mapNoteBoard)
+        }
+    }
+
+    public func createNoteBoard(projectIDOrKey: String, title: String) throws -> NoteBoard {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw DomainError.invalidInput("NoteBoard のタイトルは必須です。")
+        }
+        let board = try database.dbWriter.write { db -> NoteBoard in
+            let project = try Self.resolveProject(idOrKey: projectIDOrKey, in: db)
+            let now = Date()
+            let nowText = DateFormatting.string(from: now)
+            let id = UUID().uuidString.lowercased()
+            try db.execute(
+                sql: """
+                INSERT INTO note_board (id, project_id, title, nodes_json, created_at, updated_at)
+                VALUES (?, ?, ?, '[]', ?, ?)
+                """,
+                arguments: [id, project.id, trimmed, nowText, nowText]
+            )
+            try Self.recordEvent(
+                in: db,
+                eventType: "note_board.created",
+                entityType: "note_board",
+                entityID: id,
+                projectID: project.id,
+                payload: ["title": trimmed],
+                now: now
+            )
+            return NoteBoard(
+                id: id,
+                projectID: project.id,
+                title: trimmed,
+                nodes: [],
+                createdAt: now,
+                updatedAt: now
+            )
+        }
+        notifier?.notifyDatabaseDidChange()
+        return board
+    }
+
+    public func updateNoteBoard(id: String, title: String?, nodes: [NoteStickyNode]?) throws -> NoteBoard {
+        let updated = try database.dbWriter.write { db -> NoteBoard in
+            guard let row = try Row.fetchOne(db, sql: "SELECT * FROM note_board WHERE id = ?", arguments: [id]) else {
+                throw DomainError.notFound("NoteBoard '\(id)' が見つかりません。")
+            }
+            var board = Self.mapNoteBoard(row)
+            if let title {
+                let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    throw DomainError.invalidInput("NoteBoard のタイトルは空にできません。")
+                }
+                board.title = trimmed
+            }
+            if let nodes {
+                board.nodes = nodes
+            }
+            let now = Date()
+            board.updatedAt = now
+            let nodesJSON = String(decoding: (try? JSONEncoder().encode(board.nodes)) ?? Data("[]".utf8), as: UTF8.self)
+            try db.execute(
+                sql: "UPDATE note_board SET title = ?, nodes_json = ?, updated_at = ? WHERE id = ?",
+                arguments: [board.title, nodesJSON, DateFormatting.string(from: now), id]
+            )
+            try Self.recordEvent(
+                in: db,
+                eventType: "note_board.updated",
+                entityType: "note_board",
+                entityID: id,
+                projectID: board.projectID,
+                payload: ["title": board.title, "nodeCount": "\(board.nodes.count)"],
+                now: now
+            )
+            return board
+        }
+        notifier?.notifyDatabaseDidChange()
+        return updated
+    }
+
+    public func deleteNoteBoard(id: String) throws {
+        try database.dbWriter.write { db in
+            guard let row = try Row.fetchOne(db, sql: "SELECT project_id FROM note_board WHERE id = ?", arguments: [id]) else {
+                throw DomainError.notFound("NoteBoard '\(id)' が見つかりません。")
+            }
+            let projectID: String = row["project_id"]
+            try db.execute(sql: "DELETE FROM note_board WHERE id = ?", arguments: [id])
+            try Self.recordEvent(
+                in: db,
+                eventType: "note_board.deleted",
+                entityType: "note_board",
+                entityID: id,
+                projectID: projectID,
+                payload: [:],
+                now: Date()
+            )
+        }
+        notifier?.notifyDatabaseDidChange()
+    }
+
+    // MARK: - Workspace Events
+
+    public func listWorkspaceEvents(
+        afterSeq: Int64,
+        projectIDOrKey: String?,
+        eventTypes: [String]?,
+        limit: Int
+    ) throws -> [WorkspaceEvent] {
+        try database.dbWriter.read { db in
+            var clauses: [String] = ["seq > ?"]
+            var args: [DatabaseValueConvertible] = [afterSeq]
+
+            if let projectRef = projectIDOrKey?.trimmingCharacters(in: .whitespacesAndNewlines), !projectRef.isEmpty {
+                let project = try Self.resolveProject(idOrKey: projectRef, in: db)
+                clauses.append("project_id = ?")
+                args.append(project.id)
+            }
+
+            if let eventTypes, !eventTypes.isEmpty {
+                let placeholders = eventTypes.map { _ in "?" }.joined(separator: ", ")
+                clauses.append("event_type IN (\(placeholders))")
+                for eventType in eventTypes {
+                    args.append(eventType)
+                }
+            }
+
+            let clampedLimit = max(1, min(limit, 500))
+            args.append(clampedLimit)
+
+            let sql = """
+            SELECT * FROM workspace_event
+            WHERE \(clauses.joined(separator: " AND "))
+            ORDER BY seq ASC
+            LIMIT ?
+            """
+            let rows = try Row.fetchAll(db, sql: sql, arguments: StatementArguments(args))
+            return rows.map(Self.mapWorkspaceEvent)
+        }
+    }
+
+    public func latestWorkspaceEventSeq() throws -> Int64 {
+        try database.dbWriter.read { db in
+            try Int64.fetchOne(db, sql: "SELECT COALESCE(MAX(seq), 0) FROM workspace_event") ?? 0
+        }
+    }
+
     // MARK: - Helpers
+
+    private static func insertDocumentRevision(for doc: Document, now: Date, in db: Database) throws {
+        let nextNum = (try Int.fetchOne(
+            db,
+            sql: "SELECT COALESCE(MAX(revision_number), 0) + 1 FROM document_revision WHERE document_id = ?",
+            arguments: [doc.id]
+        )) ?? 1
+        try db.execute(
+            sql: """
+            INSERT INTO document_revision (id, document_id, revision_number, title, body_markdown, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            arguments: [
+                UUID().uuidString.lowercased(),
+                doc.id,
+                nextNum,
+                doc.title,
+                doc.bodyMarkdown,
+                DateFormatting.string(from: now)
+            ]
+        )
+    }
+
+    private static func recordEvent(
+        in db: Database,
+        eventType: String,
+        entityType: String,
+        entityID: String,
+        projectID: String?,
+        payload: [String: String],
+        now: Date
+    ) throws {
+        guard try db.tableExists("workspace_event") else { return }
+        let payloadJSON = jsonString(payload) ?? "{}"
+        try db.execute(
+            sql: """
+            INSERT INTO workspace_event (event_type, entity_type, entity_id, project_id, payload_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            arguments: [eventType, entityType, entityID, projectID, payloadJSON, DateFormatting.string(from: now)]
+        )
+    }
 
     private static func resolveProject(idOrKey: String, in db: Database) throws -> Project {
         let trimmed = idOrKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1815,6 +2391,55 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
             metadataJSON: row["metadata_json"],
             createdAt: DateFormatting.parse(row["created_at"]) ?? Date(timeIntervalSince1970: 0),
             updatedAt: DateFormatting.parse(row["updated_at"]) ?? Date(timeIntervalSince1970: 0)
+        )
+    }
+
+    private static func mapDocument(_ row: Row) -> Document {
+        Document(
+            id: row["id"],
+            projectID: row["project_id"],
+            parentID: row["parent_id"],
+            title: row["title"],
+            bodyMarkdown: row["body_markdown"],
+            position: row["position"],
+            createdAt: DateFormatting.parse(row["created_at"]) ?? Date(timeIntervalSince1970: 0),
+            updatedAt: DateFormatting.parse(row["updated_at"]) ?? Date(timeIntervalSince1970: 0)
+        )
+    }
+
+    private static func mapDocumentRevision(_ row: Row) -> DocumentRevision {
+        DocumentRevision(
+            id: row["id"],
+            documentID: row["document_id"],
+            revisionNumber: row["revision_number"],
+            title: row["title"],
+            bodyMarkdown: row["body_markdown"],
+            createdAt: DateFormatting.parse(row["created_at"]) ?? Date(timeIntervalSince1970: 0)
+        )
+    }
+
+    private static func mapNoteBoard(_ row: Row) -> NoteBoard {
+        let nodesJSON: String = row["nodes_json"]
+        let nodes = (try? JSONDecoder().decode([NoteStickyNode].self, from: Data(nodesJSON.utf8))) ?? []
+        return NoteBoard(
+            id: row["id"],
+            projectID: row["project_id"],
+            title: row["title"],
+            nodes: nodes,
+            createdAt: DateFormatting.parse(row["created_at"]) ?? Date(timeIntervalSince1970: 0),
+            updatedAt: DateFormatting.parse(row["updated_at"]) ?? Date(timeIntervalSince1970: 0)
+        )
+    }
+
+    private static func mapWorkspaceEvent(_ row: Row) -> WorkspaceEvent {
+        WorkspaceEvent(
+            seq: row["seq"],
+            eventType: row["event_type"],
+            entityType: row["entity_type"],
+            entityID: row["entity_id"],
+            projectID: row["project_id"],
+            payloadJSON: row["payload_json"],
+            createdAt: DateFormatting.parse(row["created_at"]) ?? Date(timeIntervalSince1970: 0)
         )
     }
 }

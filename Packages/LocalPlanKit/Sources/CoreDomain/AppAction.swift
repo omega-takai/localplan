@@ -52,6 +52,9 @@ public enum WorkspaceViewMode: String, Sendable, Equatable, Codable, CaseIterabl
     case table
     case timeline
     case calendar
+    case docs
+    case notes
+    case dashboard
 
     public var title: String {
         switch self {
@@ -59,6 +62,28 @@ public enum WorkspaceViewMode: String, Sendable, Equatable, Codable, CaseIterabl
         case .table: return "Table"
         case .timeline: return "Timeline"
         case .calendar: return "Calendar"
+        case .docs: return "Docs"
+        case .notes: return "Notes"
+        case .dashboard: return "Dashboard"
+        }
+    }
+
+    public var systemImageName: String {
+        switch self {
+        case .kanban: return "rectangle.split.3x1"
+        case .table: return "tablecells"
+        case .timeline: return "calendar.day.timeline.left"
+        case .calendar: return "calendar"
+        case .docs: return "doc.text"
+        case .notes: return "note.text"
+        case .dashboard: return "chart.bar"
+        }
+    }
+
+    public var isIssueView: Bool {
+        switch self {
+        case .kanban, .table, .timeline, .calendar: return true
+        case .docs, .notes, .dashboard: return false
         }
     }
 }

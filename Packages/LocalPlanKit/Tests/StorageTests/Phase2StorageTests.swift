@@ -48,7 +48,7 @@ struct Phase2StorageTests {
 
         // Re-open with current migrator (v2)
         let v2DB = try AppDatabase.open(layout: layout)
-        #expect(try v2DB.fetchStatus().schemaVersion == "v2_planning_and_fts5")
+        #expect(try v2DB.fetchStatus().schemaVersion == "v3_knowledge_and_events")
 
         let backups = try FileManager.default.contentsOfDirectory(at: layout.backupsDirectoryURL, includingPropertiesForKeys: nil)
         #expect(backups.count == 1)

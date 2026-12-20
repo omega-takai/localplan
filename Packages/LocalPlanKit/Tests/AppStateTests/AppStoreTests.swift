@@ -431,6 +431,124 @@ private final class InMemoryWorkspaceRepository: WorkspaceRepository, @unchecked
         return v
     }
     func deleteSavedView(id: String) throws { savedViews.removeAll { $0.id == id } }
+
+    // Docs, Notes, Events
+    var documents: [Document] = []
+    var documentRevisions: [DocumentRevision] = []
+    var documentIssueLinks: [DocumentIssueLink] = []
+    var noteBoards: [NoteBoard] = []
+    var workspaceEvents: [WorkspaceEvent] = []
+
+    func listDocuments(projectIDOrKey: String, query: String?) throws -> [Document] {
+        let p = try getProject(idOrKey: projectIDOrKey)
+        return documents.filter { doc in
+            guard doc.projectID == p.id else { return false }
+            if let q = query?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
+                return doc.title.localizedCaseInsensitiveContains(q) || doc.bodyMarkdown.localizedCaseInsensitiveContains(q)
+            }
+            return true
+        }
+    }
+
+    func getDocumentDetail(id: String) throws -> DocumentDetail {
+        guard let doc = documents.first(where: { $0.id == id }) else { throw DomainError.notFound("doc") }
+        let revs = documentRevisions.filter { $0.documentID == id }.sorted { $0.revisionNumber > $1.revisionNumber }
+        let linkedIDs = Set(documentIssueLinks.filter { $0.documentID == id }.map(\.issueID))
+        let linked = issues.filter { linkedIDs.contains($0.id) }
+        return DocumentDetail(document: doc, revisions: revs, linkedIssues: linked)
+    }
+
+    func createDocument(projectIDOrKey: String, parentID: String?, title: String, bodyMarkdown: String) throws -> Document {
+        let p = try getProject(idOrKey: projectIDOrKey)
+        let now = Date()
+        let doc = Document(id: UUID().uuidString.lowercased(), projectID: p.id, parentID: parentID, title: title, bodyMarkdown: bodyMarkdown, createdAt: now, updatedAt: now)
+        documents.append(doc)
+        return doc
+    }
+
+    func updateDocument(id: String, title: String?, bodyMarkdown: String?, parentID: String?, clearParent: Bool) throws -> Document {
+        guard let idx = documents.firstIndex(where: { $0.id == id }) else { throw DomainError.notFound("doc") }
+        let prev = documents[idx]
+        var changed = false
+        if let title, title != prev.title {
+            documents[idx].title = title
+            changed = true
+        }
+        if let bodyMarkdown, bodyMarkdown != prev.bodyMarkdown {
+            documents[idx].bodyMarkdown = bodyMarkdown
+            changed = true
+        }
+        if clearParent {
+            documents[idx].parentID = nil
+        } else if let parentID {
+            documents[idx].parentID = parentID
+        }
+        if changed {
+            let nextRev = (documentRevisions.filter { $0.documentID == id }.map(\.revisionNumber).max() ?? 0) + 1
+            documentRevisions.append(DocumentRevision(id: UUID().uuidString.lowercased(), documentID: id, revisionNumber: nextRev, title: prev.title, bodyMarkdown: prev.bodyMarkdown, createdAt: Date()))
+        }
+        documents[idx].updatedAt = Date()
+        return documents[idx]
+    }
+
+    func restoreDocumentRevision(documentID: String, revisionID: String) throws -> Document {
+        guard let idx = documents.firstIndex(where: { $0.id == documentID }),
+              let rev = documentRevisions.first(where: { $0.id == revisionID && $0.documentID == documentID }) else {
+            throw DomainError.notFound("rev")
+        }
+        return try updateDocument(id: documents[idx].id, title: rev.title, bodyMarkdown: rev.bodyMarkdown, parentID: nil, clearParent: false)
+    }
+
+    func deleteDocument(id: String) throws {
+        documents.removeAll { $0.id == id }
+        documentRevisions.removeAll { $0.documentID == id }
+        documentIssueLinks.removeAll { $0.documentID == id }
+    }
+
+    func linkDocumentIssue(documentID: String, issueIDOrKey: String) throws {
+        let issue = try getIssueDetail(idOrKey: issueIDOrKey).issue
+        if !documentIssueLinks.contains(where: { $0.documentID == documentID && $0.issueID == issue.id }) {
+            documentIssueLinks.append(DocumentIssueLink(documentID: documentID, issueID: issue.id))
+        }
+    }
+
+    func unlinkDocumentIssue(documentID: String, issueIDOrKey: String) throws {
+        let issue = try getIssueDetail(idOrKey: issueIDOrKey).issue
+        documentIssueLinks.removeAll { $0.documentID == documentID && $0.issueID == issue.id }
+    }
+
+    func listNoteBoards(projectIDOrKey: String) throws -> [NoteBoard] {
+        let p = try getProject(idOrKey: projectIDOrKey)
+        return noteBoards.filter { $0.projectID == p.id }
+    }
+
+    func createNoteBoard(projectIDOrKey: String, title: String) throws -> NoteBoard {
+        let p = try getProject(idOrKey: projectIDOrKey)
+        let now = Date()
+        let board = NoteBoard(id: UUID().uuidString.lowercased(), projectID: p.id, title: title, nodes: [], createdAt: now, updatedAt: now)
+        noteBoards.append(board)
+        return board
+    }
+
+    func updateNoteBoard(id: String, title: String?, nodes: [NoteStickyNode]?) throws -> NoteBoard {
+        guard let idx = noteBoards.firstIndex(where: { $0.id == id }) else { throw DomainError.notFound("board") }
+        if let title { noteBoards[idx].title = title }
+        if let nodes { noteBoards[idx].nodes = nodes }
+        noteBoards[idx].updatedAt = Date()
+        return noteBoards[idx]
+    }
+
+    func deleteNoteBoard(id: String) throws {
+        noteBoards.removeAll { $0.id == id }
+    }
+
+    func listWorkspaceEvents(afterSeq: Int64, projectIDOrKey: String?, eventTypes: [String]?, limit: Int) throws -> [WorkspaceEvent] {
+        Array(workspaceEvents.filter { $0.seq > afterSeq }.prefix(limit))
+    }
+
+    func latestWorkspaceEventSeq() throws -> Int64 {
+        workspaceEvents.map(\.seq).max() ?? 0
+    }
 }
 
 private enum MockFailure: LocalizedError {
