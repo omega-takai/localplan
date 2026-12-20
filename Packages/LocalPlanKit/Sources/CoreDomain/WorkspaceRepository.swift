@@ -1,0 +1,54 @@
+import Foundation
+
+public protocol DatabaseChangeNotifying: Sendable {
+    func notifyDatabaseDidChange()
+}
+
+public protocol WorkspaceRepository: Sendable {
+    // Projects
+    func createProject(_ input: CreateProjectInput) throws -> Project
+    func listProjects(includeArchived: Bool) throws -> [Project]
+    func getProject(idOrKey: String) throws -> Project
+    func updateProject(idOrKey: String, input: UpdateProjectInput) throws -> Project
+    func archiveProject(idOrKey: String) throws -> Project
+
+    // Columns & Issue Types
+    func listColumns(projectIDOrKey: String) throws -> [ProjectColumn]
+    func createColumn(projectIDOrKey: String, name: String, category: ColumnCategory, colorToken: String) throws -> ProjectColumn
+    func updateColumn(id: String, name: String?, category: ColumnCategory?, position: Double?, colorToken: String?) throws -> ProjectColumn
+    func deleteColumn(id: String) throws
+    func listIssueTypes(projectIDOrKey: String) throws -> [IssueType]
+
+    // Issues
+    func createIssue(_ input: CreateIssueInput) throws -> CreateIssueResult
+    func listIssues(filter: IssueFilter) throws -> [Issue]
+    func getIssueDetail(idOrKey: String) throws -> IssueDetail
+    func updateIssue(idOrKey: String, input: UpdateIssueInput) throws -> Issue
+    func moveIssue(idOrKey: String, toColumn: String, position: Double?) throws -> Issue
+    func deleteIssue(idOrKey: String) throws
+
+    // Labels
+    func listLabels(projectIDOrKey: String) throws -> [Label]
+    func createLabel(projectIDOrKey: String, name: String, colorToken: String) throws -> Label
+    func attachLabel(issueIDOrKey: String, labelNameOrID: String) throws -> Label
+    func detachLabel(issueIDOrKey: String, labelNameOrID: String) throws
+
+    // Checklists
+    func addChecklistItem(issueIDOrKey: String, title: String) throws -> IssueChecklistItem
+    func updateChecklistItem(id: String, title: String?, isDone: Bool?, position: Double?) throws -> IssueChecklistItem
+    func deleteChecklistItem(id: String) throws
+
+    // Links
+    func addIssueLink(sourceIDOrKey: String, targetIDOrKey: String, kind: IssueLinkKind) throws -> IssueLink
+    func deleteIssueLink(id: String) throws
+
+    // Attachments (metadata)
+    func addAttachmentMetadata(issueIDOrKey: String, sha256: String, originalName: String, mimeType: String, byteSize: Int64) throws -> IssueAttachment
+    func deleteAttachmentMetadata(id: String) throws
+    func allReferencedAttachmentSHA256s() throws -> Set<String>
+
+    // Activities / Comments
+    func addComment(issueIDOrKey: String, bodyMarkdown: String) throws -> IssueActivity
+    func updateComment(id: String, bodyMarkdown: String) throws -> IssueActivity
+    func deleteComment(id: String) throws
+}
