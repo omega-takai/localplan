@@ -1,0 +1,60 @@
+import AppFeatures
+import AppKit
+import AppState
+import CoreDomain
+import Storage
+import SwiftUI
+
+@main
+struct LocalPlanApp: App {
+    @State private var store: AppStore
+    @State private var bookmarkStore = DataDirectoryBookmarkStore()
+
+    init() {
+        let store = AppStore { url in
+            let layout = DataDirectoryLayout(rootURL: url)
+            let database = try AppDatabase.open(layout: layout)
+            return GRDBDatabaseStatusRepository(database: database)
+        }
+        _store = State(initialValue: store)
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            RootView(onSelectDataDirectory: selectDataDirectory)
+                .environment(store)
+                .frame(minWidth: 780, minHeight: 500)
+                .task {
+                    guard store.dataDirectoryURL == nil,
+                          let restoredURL = bookmarkStore.restore() else {
+                        return
+                    }
+                    store.send(.configureDataDirectory(restoredURL))
+                }
+        }
+        .commands {
+            InspectorCommands()
+        }
+    }
+
+    private func selectDataDirectory() {
+        let panel = NSOpenPanel()
+        panel.title = "共有データディレクトリを選択"
+        panel.message = "LocalPlan.app と localplan CLI が共有するデータ保存先フォルダを選択してください。"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+
+        guard panel.runModal() == .OK, let selectedURL = panel.url else {
+            return
+        }
+
+        do {
+            try bookmarkStore.save(url: selectedURL)
+        } catch {
+            // Bookmark保存失敗時も今回の起動中はディレクトリ接続を試みる
+        }
+        store.send(.configureDataDirectory(selectedURL))
+    }
+}

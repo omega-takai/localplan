@@ -1,0 +1,23 @@
+# macOS
+.DS_Store
+
+# Local signing & environment overrides (do not commit personal Team ID / Bundle ID)
+Local.xcconfig
+.env
+
+# Swift / Xcode build artifacts & user state
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.moved-aside
+
+# Local runtime data & secrets
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.token
+
+# Local notes (not committed)
+itsaplan_swiftui_lightweight_plan_report.md
