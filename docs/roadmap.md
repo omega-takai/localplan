@@ -14,7 +14,7 @@
 | フェーズ | 優先度 | 主なスコープ | 工数目安 | 状態 |
 |---|---|---|---|---|
 | **Phase 0: ドキュメント整備・プロジェクト土台** | 高 | 要件・技術・セキュリティ・ロードマップ文書、Git / `Local.xcconfig.template`、Xcode + ローカル SwiftPM 分割（`LocalPlanCLI` 雛形含む）、App Sandbox、共有データディレクトリ基盤、GRDB 接続、Swift Testing | 0.5〜1週（10〜20h） | **完了** |
-| **Phase 1: 真の MVP（日次利用＆ローカル連携版）** | 高 | コア 10 テーブル CRUD、自動バックアップ付きマイグレーション、添付 SHA-256 管理＋GC、Kanban・Table・右インスペクタ・補助ウィンドウ・クイック入力、**JSON CLI & `localplan serve`（`127.0.0.1` REST API）**、GUI リアルタイム反映、セキュリティ実機検証 | 3.5〜4.5週（70〜90h） | 未着手 |
+| **Phase 1: 真の MVP（日次利用＆ローカル連携版）** | 高 | コア 10 テーブル CRUD、自動バックアップ付きマイグレーション、添付 SHA-256 管理＋GC、Kanban・Table・右インスペクタ・補助ウィンドウ・クイック入力、**JSON CLI & `localplan serve`（`127.0.0.1` REST API）**、GUI リアルタイム反映、セキュリティ実機検証 | 3.5〜4.5週（70〜90h） | **実装完了（手動 UI 操作・Instruments 計測待ち）** |
 | **Phase 2: 計画・検索・可搬性・MCP 拡張** | 中 | Timeline / Calendar（`Canvas`＋期日ドラッグ）、FTS5 全文検索（`trigram`＋2文字以下 `LIKE`）、Cycles / Initiatives / カスタムフィールド / SavedView、JSON & Markdown エクスポート、**`localplan mcp`（stdio MCP サーバ）** | 2.5〜3.5週（50〜70h） | 未着手 |
 | **Phase 3: ナレッジ・ローカルイベント連携** | 低〜中 | ローカル Docs（階層＋簡易リビジョン）、Notes（付箋キャンバス）、簡易ダッシュボード、Docs 向け CLI / API / MCP 操作、ローカルイベントストリーム（`localplan watch`） | 2〜3週（40〜60h） | 未着手 |
 
@@ -40,18 +40,19 @@
 
 ### Phase 1: 真の MVP（日次利用＆ローカル連携版）
 - **タスク**:
-  - [ ] `croffasia/itsaplan` の対象テーブル・カラム詳細を必要に応じて再確認し、Phase 1 の 10 テーブル定義（および任意の `idempotency_key` テーブル）を確定
-  - [ ] `Storage`: `DatabaseMigrator`、起動時自動バックアップ（`backup(to:)` / `VACUUM INTO`）＋失敗時ロールバック、全 Repository 実装
-  - [ ] `Storage`: 添付 SHA-256 コンテンツアドレス保存、`QLThumbnailGenerator` キャッシュ、24時間猶予の孤立ファイル GC
-  - [ ] `Storage`: コミット後の Darwin 通知送信＋GUI 側の受信・ファイル監視フォールバックの実機検証
-  - [ ] `AppState`: `AppStore`（`@MainActor @Observable`）と Action 群、基本絞り込み・`LIKE` 検索、外部変更受信リロード
-  - [ ] `AppFeatures`: Kanban ボード（`LazyHStack` / `LazyVStack` + `EquatableView` + 新 D&D API）、Table リスト（ソート・複数選択・編集セル切替）、右インスペクタ（`⌃⌘I`）、補助ウィンドウ（`WindowGroup(for:)`）、クイック入力パレット
-  - [ ] `LocalPlanCLI`: JSON CLI（`project` / `column` / `issue` CRUD・移動・コメント、`--json`、終了コード規約）
-  - [ ] `LocalPlanCLI`: `localplan serve`（`NWListener`、`127.0.0.1` 固定、Bearer トークン `0600`、`Host` 検証、CORS 無効、サイズ上限・タイムアウト、任意 `Idempotency-Key`）
-  - [ ] テスト: Swift Testing ユニットテスト、過去スキーマフィクスチャの前方互換マイグレーションテスト、GUI/CLI 同時書き込み競合テスト、CLI / HTTP API セキュリティテスト
-  - [ ] 検証: 3,000 件ダミーデータでの描画・操作性確認（Instruments）、[security-and-privacy.md](security-and-privacy.md) に基づく GUI 外部通信ゼロ & `localplan serve` バインド/認証の実機検証
+  - [x] Phase 1 の 10 テーブル定義＋`idempotency_key` テーブルを `v1_core_schema` で実装
+  - [x] `Storage`: `DatabaseMigrator`、起動時自動バックアップ（`pool.backup(to:)`、`0600`）、全 `WorkspaceRepository` 実装
+  - [x] `Storage`: 添付 SHA-256 コンテンツアドレス保存（重複排除・`0600`）、`QLThumbnailGenerator` サムネイル表示、24時間猶予の孤立ファイル GC
+  - [x] `Storage`: コミット後の Darwin 通知送信＋GUI 側の `DatabaseChangeObserver`（Darwin 通知＋ディレクトリ監視・150ms デバウンス）実装・統合テスト済み
+  - [x] `AppState`: `AppStore`（`@MainActor @Observable`）と全 Action 群、基本絞り込み・`LIKE` 検索、外部変更受信リロード
+  - [x] `AppFeatures`: Kanban ボード（`LazyHStack` / `LazyVStack` + `EquatableView` + macOS 26+ 新 D&D API）、Table リスト（ソート・複数選択・選択セル編集切替）、右インスペクタ（`⌃⌘I`・ネイティブ Markdown プレビュー）、補助ウィンドウ（`WindowGroup(for:)`）、クイック入力パレット（`⌘K`）、`Commands`
+  - [x] `LocalPlanCLI`: JSON CLI（`project` / `column` / `issue` CRUD・移動・コメント、`--json`、終了コード規約）
+  - [x] `LocalPlanCLI`: `localplan serve`（`NWListener`、`127.0.0.1` 固定、Bearer トークン `0600`、`Host` 検証、CORS 無効、サイズ上限・タイムアウト、任意 `Idempotency-Key`）
+  - [x] テスト: Swift Testing ユニットテスト（9 スイート / 28 テスト）、`v0_meta` → `v1_core_schema` 自動バックアップ移行テスト、複数接続同時採番テスト、CLI / HTTP API セキュリティ・実ソケットテスト
+  - [x] 検証（自動・実プロセス）: 3,000 件ベンチマーク（Debug ビルド実測: 投入 72ms / 全件取得 277ms / 列+優先度フィルタ 11ms / 日本語 `LIKE` 検索 3.4ms）、`codesign` Entitlements 検証（`app-sandbox = true`, `network.*` 不在）、`localplan serve` 実プロセス検証（`lsof` で `127.0.0.1` LISTEN のみ・`serve.token` `0600`・`curl` `401`/`403`/`200`/CORS 不在）
+  - [ ] 手動検証（残存）: GUI 実起動での D&D 操作感・App Sandbox 下での Darwin 通知受信、Activity Monitor / `nettop` / LuLu 監視、Instruments での描画 FPS 実測
 - **完了条件（DoD）**:
-  - [requirements.md](requirements.md) の「6. MVP（Phase 1）完了基準」のチェックリストを全項目クリアしている。
+  - [requirements.md](requirements.md) の「6. MVP（Phase 1）完了基準」のうち、手動 UI / Instruments 確認を除く実装・自動検証・セキュリティ検証をクリア済み。
 
 ### Phase 2: 計画・検索・可搬性・MCP 拡張
 - **タスク**:
@@ -87,6 +88,9 @@
 | AI・外部連携方針 | **内蔵 LLM は削除**。JSON CLI + `localplan serve`（`127.0.0.1` HTTP API）+ 将来 `localplan mcp`（stdio）のコア共有方式（案1-A）に確定（2026-12-20） |
 | 署名・公開方針 | 自分専用（`Apple Development` 署名）＋公開リポジトリ（`Local.xcconfig` 分離）に確定（2026-12-20） |
 | SQLite FTS5 有効状態 | ローカル環境（macOS 27.2.1 / SQLite 3.54.0）にて **`ENABLE_FTS5` 有効を確認済み**（2026-12-20） |
+| 3,000 件ベンチマーク＆`DateFormatting` 最適化 | `ISO8601DateFormatter` キャッシュ化により Debug ビルドで全件取得 **1,155ms → 277ms**、日本語 `LIKE` 検索 **12ms → 3.4ms** を実測（2026-12-20） |
+| `localplan serve` バインド・認証実機検証 | `lsof` で `127.0.0.1` LISTEN のみ（外部接続ゼロ）、`serve.token` `0600`、`curl` で `401`/`403`/`200`・CORS 非返却を確認済み（2026-12-20） |
+| `LocalPlan.app` Entitlements 検証 | `codesign` で `app-sandbox = true`, `files.user-selected.read-write = true`, `files.bookmarks.app-scope = true`, `network.*` 完全不在を再確認済み（2026-12-20） |
 
 ### 3.2 残存リスク・今後の検証事項
 | 領域 | 内容・懸念 | 対応タイミング・方針 |
