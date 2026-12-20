@@ -95,6 +95,26 @@ public struct HTTPAPIRouter: Sendable {
                 return try handleUpdateIssue(idOrKey: segments[2], request: request)
             } else if segments.count == 4 && segments[0] == "v1" && segments[1] == "issues" && segments[3] == "comments" && request.method == "POST" {
                 return try handleCreateComment(idOrKey: segments[2], request: request)
+            } else if segments.count == 4 && segments[0] == "v1" && segments[1] == "projects" && segments[3] == "docs" && request.method == "GET" {
+                let docs = try repository.listDocuments(projectIDOrKey: segments[2], query: request.queryItems["q"])
+                return .json(docs, statusCode: 200)
+            } else if segments.count == 4 && segments[0] == "v1" && segments[1] == "projects" && segments[3] == "docs" && request.method == "POST" {
+                return try handleCreateDoc(projectIDOrKey: segments[2], request: request)
+            } else if segments.count == 3 && segments[0] == "v1" && segments[1] == "docs" && request.method == "GET" {
+                let detail = try repository.getDocumentDetail(id: segments[2])
+                return .json(detail, statusCode: 200)
+            } else if segments.count == 3 && segments[0] == "v1" && segments[1] == "docs" && request.method == "PATCH" {
+                return try handleUpdateDoc(id: segments[2], request: request)
+            } else if segments.count == 3 && segments[0] == "v1" && segments[1] == "docs" && request.method == "DELETE" {
+                try repository.deleteDocument(id: segments[2])
+                return .json(["deleted": segments[2]], statusCode: 200)
+            } else if segments.count == 4 && segments[0] == "v1" && segments[1] == "docs" && segments[3] == "issues" && request.method == "POST" {
+                return try handleLinkDocIssue(documentID: segments[2], request: request)
+            } else if segments.count == 5 && segments[0] == "v1" && segments[1] == "docs" && segments[3] == "issues" && request.method == "DELETE" {
+                try repository.unlinkDocumentIssue(documentID: segments[2], issueIDOrKey: segments[4])
+                return .json(["unlinked": true], statusCode: 200)
+            } else if segments == ["v1", "events"] && request.method == "GET" {
+                return try handleListEvents(request)
             } else {
                 return .error(statusCode: 404, code: "not_found", message: "エンドポイントが見つかりません。")
             }
@@ -385,6 +405,72 @@ public struct HTTPAPIRouter: Sendable {
         let text = body.bodyMarkdown ?? body.body ?? ""
         let activity = try repository.addComment(issueIDOrKey: idOrKey, bodyMarkdown: text)
         return .json(activity, statusCode: 201)
+    }
+
+    private func handleCreateDoc(projectIDOrKey: String, request: HTTPRequest) throws -> HTTPResponse {
+        struct Body: Decodable {
+            let title: String
+            let bodyMarkdown: String?
+            let body: String?
+            let parentID: String?
+            let parentId: String?
+        }
+        let body = try JSONDecoder().decode(Body.self, from: request.body)
+        let doc = try repository.createDocument(
+            projectIDOrKey: projectIDOrKey,
+            parentID: body.parentID ?? body.parentId,
+            title: body.title,
+            bodyMarkdown: body.bodyMarkdown ?? body.body ?? ""
+        )
+        return .json(doc, statusCode: 201)
+    }
+
+    private func handleUpdateDoc(id: String, request: HTTPRequest) throws -> HTTPResponse {
+        struct Body: Decodable {
+            let title: String?
+            let bodyMarkdown: String?
+            let body: String?
+            let parentID: String?
+            let parentId: String?
+            let clearParent: Bool?
+        }
+        let body = try JSONDecoder().decode(Body.self, from: request.body)
+        let doc = try repository.updateDocument(
+            id: id,
+            title: body.title,
+            bodyMarkdown: body.bodyMarkdown ?? body.body,
+            parentID: body.parentID ?? body.parentId,
+            clearParent: body.clearParent ?? false
+        )
+        return .json(doc, statusCode: 200)
+    }
+
+    private func handleLinkDocIssue(documentID: String, request: HTTPRequest) throws -> HTTPResponse {
+        struct Body: Decodable {
+            let issue: String
+        }
+        struct Response: Encodable {
+            let linked: Bool
+            let documentID: String
+            let issue: String
+        }
+        let body = try JSONDecoder().decode(Body.self, from: request.body)
+        try repository.linkDocumentIssue(documentID: documentID, issueIDOrKey: body.issue)
+        return .json(Response(linked: true, documentID: documentID, issue: body.issue), statusCode: 201)
+    }
+
+    private func handleListEvents(_ request: HTTPRequest) throws -> HTTPResponse {
+        let since = request.queryItems["since"].flatMap(Int64.init) ?? 0
+        let limit = request.queryItems["limit"].flatMap(Int.init) ?? 100
+        let project = request.queryItems["project"]
+        let eventFilter = request.queryItems["event"].map { [$0] }
+        let events = try repository.listWorkspaceEvents(
+            afterSeq: since,
+            projectIDOrKey: project,
+            eventTypes: eventFilter,
+            limit: limit
+        )
+        return .json(events, statusCode: 200)
     }
 
     private func isAllowedHostHeader(_ raw: String?) -> Bool {

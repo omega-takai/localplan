@@ -180,6 +180,37 @@ public struct MCPHandler: Sendable {
             case "list_initiatives":
                 jsonText = try encodeJSON(repository.listInitiatives())
 
+            case "list_docs":
+                let project = try requiredString("project", in: arguments)
+                jsonText = try encodeJSON(repository.listDocuments(
+                    projectIDOrKey: project,
+                    query: optionalString("query", in: arguments)
+                ))
+
+            case "get_doc":
+                let id = try requiredString("id", in: arguments)
+                jsonText = try encodeJSON(repository.getDocumentDetail(id: id))
+
+            case "create_doc":
+                let project = try requiredString("project", in: arguments)
+                let title = try requiredString("title", in: arguments)
+                jsonText = try encodeJSON(repository.createDocument(
+                    projectIDOrKey: project,
+                    parentID: optionalString("parent_id", in: arguments),
+                    title: title,
+                    bodyMarkdown: optionalString("body_markdown", in: arguments) ?? ""
+                ))
+
+            case "update_doc":
+                let id = try requiredString("id", in: arguments)
+                jsonText = try encodeJSON(repository.updateDocument(
+                    id: id,
+                    title: optionalString("title", in: arguments),
+                    bodyMarkdown: optionalString("body_markdown", in: arguments),
+                    parentID: optionalString("parent_id", in: arguments),
+                    clearParent: (arguments["clear_parent"] as? Bool) ?? false
+                ))
+
             default:
                 return makeSuccessResponse(id: id, result: [
                     "isError": true,
@@ -423,6 +454,58 @@ public struct MCPHandler: Sendable {
             "inputSchema": [
                 "type": "object",
                 "properties": [:]
+            ]
+        ],
+        [
+            "name": "list_docs",
+            "description": "List or search Markdown documents in a project (FTS5 trigram for >=3 chars, LIKE for <=2 chars).",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "project": ["type": "string"],
+                    "query": ["type": "string"]
+                ],
+                "required": ["project"]
+            ]
+        ],
+        [
+            "name": "get_doc",
+            "description": "Get document detail including revisions and linked issues.",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "id": ["type": "string"]
+                ],
+                "required": ["id"]
+            ]
+        ],
+        [
+            "name": "create_doc",
+            "description": "Create a new Markdown document in a project.",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "project": ["type": "string"],
+                    "title": ["type": "string"],
+                    "body_markdown": ["type": "string"],
+                    "parent_id": ["type": "string"]
+                ],
+                "required": ["project", "title"]
+            ]
+        ],
+        [
+            "name": "update_doc",
+            "description": "Update an existing Markdown document (previous version is saved as a revision).",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "id": ["type": "string"],
+                    "title": ["type": "string"],
+                    "body_markdown": ["type": "string"],
+                    "parent_id": ["type": "string"],
+                    "clear_parent": ["type": "boolean"]
+                ],
+                "required": ["id"]
             ]
         ]
     ]

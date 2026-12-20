@@ -33,11 +33,11 @@ struct MCPAndPhase2CLITests {
         // notification returns nil
         #expect(handler.handleLine(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#) == nil)
 
-        // tools/list returns 12 tools
+        // tools/list returns 16 tools
         let listResp = try #require(handler.handleLine(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#))
         let listObj = try parseJSON(listResp)
         let tools = try #require((listObj["result"] as? [String: Any])?["tools"] as? [[String: Any]])
-        #expect(tools.count == 12)
+        #expect(tools.count == 16)
 
         // create_cycle x2
         let c1Resp = try #require(handler.handleLine(#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"create_cycle","arguments":{"project":"MC","name":"S1","start_date":"2026-12-01","end_date":"2026-12-14","status":"active"}}}"#))

@@ -68,6 +68,17 @@ public struct CLIRunner: Sendable {
             return runExport(arguments: Array(arguments.dropFirst()), environment: environment)
         case "import":
             return runImport(arguments: Array(arguments.dropFirst()), environment: environment)
+        case "doc":
+            return runDoc(arguments: Array(arguments.dropFirst()), environment: environment)
+        case "event":
+            return runEvent(arguments: Array(arguments.dropFirst()), environment: environment)
+        case "watch":
+            switch parseWatchOptions(arguments: Array(arguments.dropFirst())) {
+            case .failure(let result):
+                return result
+            case .success:
+                return CLIResult(exitCode: 2, stderr: "error[invalid_context]: watch は CLI エントリポイント経由で実行してください。\n")
+            }
         case "mcp":
             return CLIResult(exitCode: 2, stderr: "error[invalid_context]: mcp は CLI エントリポイント経由で実行してください。\n")
         case "serve":
@@ -131,6 +142,72 @@ public struct CLIRunner: Sendable {
         }
 
         return .success(ServeOptions(dataDirectory: dataDir, port: port, host: host))
+    }
+
+    public func parseWatchOptions(arguments: [String]) -> Result<WatchOptions, CLIResult> {
+        var dataDir: String?
+        var sinceSeq: Int64?
+        var fromStart = false
+        var project: String?
+        var eventTypes: [String] = []
+        var once = false
+        var pollMs = 1000
+
+        var i = 0
+        while i < arguments.count {
+            let arg = arguments[i]
+            switch arg {
+            case "--data-dir":
+                guard i + 1 < arguments.count else {
+                    return .failure(errorResult(code: "invalid_arguments", message: "--data-dir にはパスが必要です。", exitCode: 2, asJSON: false))
+                }
+                i += 1
+                dataDir = arguments[i]
+            case "--since":
+                guard i + 1 < arguments.count, let parsed = Int64(arguments[i + 1]) else {
+                    return .failure(errorResult(code: "invalid_arguments", message: "--since には整数のシーケンス番号を指定してください。", exitCode: 2, asJSON: false))
+                }
+                i += 1
+                sinceSeq = parsed
+            case "--from-start":
+                fromStart = true
+            case "--project":
+                guard i + 1 < arguments.count else {
+                    return .failure(errorResult(code: "invalid_arguments", message: "--project にはキーまたは ID が必要です。", exitCode: 2, asJSON: false))
+                }
+                i += 1
+                project = arguments[i]
+            case "--event":
+                guard i + 1 < arguments.count else {
+                    return .failure(errorResult(code: "invalid_arguments", message: "--event にはイベント種別が必要です。", exitCode: 2, asJSON: false))
+                }
+                i += 1
+                eventTypes.append(arguments[i])
+            case "--once":
+                once = true
+            case "--poll-ms":
+                guard i + 1 < arguments.count, let parsed = Int(arguments[i + 1]), parsed >= 100 else {
+                    return .failure(errorResult(code: "invalid_arguments", message: "--poll-ms には 100 以上の整数を指定してください。", exitCode: 2, asJSON: false))
+                }
+                i += 1
+                pollMs = parsed
+            case "--help", "-h":
+                return .failure(CLIResult(exitCode: 0, stdout: Self.helpText))
+            default:
+                return .failure(errorResult(code: "invalid_arguments", message: "不明なオプションです: \(arg)", exitCode: 2, asJSON: false))
+            }
+            i += 1
+        }
+
+        return .success(WatchOptions(
+            dataDirectory: dataDir,
+            sinceSeq: sinceSeq,
+            fromStart: fromStart,
+            project: project,
+            eventTypes: eventTypes,
+            once: once,
+            pollIntervalMilliseconds: pollMs
+        ))
     }
 
     // MARK: - status
@@ -595,6 +672,147 @@ public struct CLIRunner: Sendable {
         }
     }
 
+    // MARK: - doc & event
+
+    private func runDoc(arguments: [String], environment: [String: String]) -> CLIResult {
+        guard let sub = arguments.first else {
+            return errorResult(code: "invalid_arguments", message: "doc のサブコマンド（list / get / create / update / delete / link / unlink）を指定してください。", exitCode: 2, asJSON: false)
+        }
+        let rest = Array(arguments.dropFirst())
+        switch sub {
+        case "list":
+            switch parseCommon(arguments: rest, allowFlags: [], allowOptions: ["--data-dir", "--project", "--query"]) {
+            case .failure(let r): return r
+            case .success(let parsed):
+                guard let project = parsed.singleOption("--project") else {
+                    return errorResult(code: "invalid_arguments", message: "--project は必須です。", exitCode: 2, asJSON: parsed.asJSON)
+                }
+                return withDatabase(dataDir: parsed.singleOption("--data-dir"), environment: environment, asJSON: parsed.asJSON) { _, repo in
+                    let docs = try repo.listDocuments(projectIDOrKey: project, query: parsed.singleOption("--query"))
+                    if parsed.asJSON { return self.jsonResult(docs) }
+                    if docs.isEmpty { return CLIResult(exitCode: 0, stdout: "(no documents)\n") }
+                    return CLIResult(exitCode: 0, stdout: docs.map { "\($0.id)\t\($0.title)" }.joined(separator: "\n") + "\n")
+                }
+            }
+        case "get":
+            switch parseCommon(arguments: rest, allowFlags: [], allowOptions: ["--data-dir"]) {
+            case .failure(let r): return r
+            case .success(let parsed):
+                guard let id = parsed.positionals.first else {
+                    return errorResult(code: "invalid_arguments", message: "ドキュメント ID を指定してください。", exitCode: 2, asJSON: parsed.asJSON)
+                }
+                return withDatabase(dataDir: parsed.singleOption("--data-dir"), environment: environment, asJSON: parsed.asJSON) { _, repo in
+                    let detail = try repo.getDocumentDetail(id: id)
+                    if parsed.asJSON { return self.jsonResult(detail) }
+                    return CLIResult(exitCode: 0, stdout: "# \(detail.document.title)\n\n\(detail.document.bodyMarkdown)\n")
+                }
+            }
+        case "create":
+            switch parseCommon(arguments: rest, allowFlags: [], allowOptions: ["--data-dir", "--project", "--title", "--body", "--parent"]) {
+            case .failure(let r): return r
+            case .success(let parsed):
+                guard let project = parsed.singleOption("--project"), let title = parsed.singleOption("--title") else {
+                    return errorResult(code: "invalid_arguments", message: "--project と --title は必須です。", exitCode: 2, asJSON: parsed.asJSON)
+                }
+                return withDatabase(dataDir: parsed.singleOption("--data-dir"), environment: environment, asJSON: parsed.asJSON) { _, repo in
+                    let doc = try repo.createDocument(
+                        projectIDOrKey: project,
+                        parentID: parsed.singleOption("--parent"),
+                        title: title,
+                        bodyMarkdown: parsed.singleOption("--body") ?? ""
+                    )
+                    if parsed.asJSON { return self.jsonResult(doc) }
+                    return CLIResult(exitCode: 0, stdout: "Created document \(doc.title) (\(doc.id))\n")
+                }
+            }
+        case "update":
+            switch parseCommon(arguments: rest, allowFlags: ["--clear-parent"], allowOptions: ["--data-dir", "--title", "--body", "--parent"]) {
+            case .failure(let r): return r
+            case .success(let parsed):
+                guard let id = parsed.positionals.first else {
+                    return errorResult(code: "invalid_arguments", message: "ドキュメント ID を指定してください。", exitCode: 2, asJSON: parsed.asJSON)
+                }
+                return withDatabase(dataDir: parsed.singleOption("--data-dir"), environment: environment, asJSON: parsed.asJSON) { _, repo in
+                    let doc = try repo.updateDocument(
+                        id: id,
+                        title: parsed.singleOption("--title"),
+                        bodyMarkdown: parsed.singleOption("--body"),
+                        parentID: parsed.singleOption("--parent"),
+                        clearParent: parsed.flags.contains("--clear-parent")
+                    )
+                    if parsed.asJSON { return self.jsonResult(doc) }
+                    return CLIResult(exitCode: 0, stdout: "Updated document \(doc.title) (\(doc.id))\n")
+                }
+            }
+        case "delete":
+            switch parseCommon(arguments: rest, allowFlags: [], allowOptions: ["--data-dir"]) {
+            case .failure(let r): return r
+            case .success(let parsed):
+                guard let id = parsed.positionals.first else {
+                    return errorResult(code: "invalid_arguments", message: "ドキュメント ID を指定してください。", exitCode: 2, asJSON: parsed.asJSON)
+                }
+                return withDatabase(dataDir: parsed.singleOption("--data-dir"), environment: environment, asJSON: parsed.asJSON) { _, repo in
+                    try repo.deleteDocument(id: id)
+                    if parsed.asJSON { return self.jsonResult(["deleted": id]) }
+                    return CLIResult(exitCode: 0, stdout: "Deleted document \(id)\n")
+                }
+            }
+        case "link":
+            switch parseCommon(arguments: rest, allowFlags: [], allowOptions: ["--data-dir", "--issue"]) {
+            case .failure(let r): return r
+            case .success(let parsed):
+                guard let docID = parsed.positionals.first, let issueRef = parsed.singleOption("--issue") else {
+                    return errorResult(code: "invalid_arguments", message: "doc link <DOC_ID> --issue <KEY|ID> を指定してください。", exitCode: 2, asJSON: parsed.asJSON)
+                }
+                return withDatabase(dataDir: parsed.singleOption("--data-dir"), environment: environment, asJSON: parsed.asJSON) { _, repo in
+                    try repo.linkDocumentIssue(documentID: docID, issueIDOrKey: issueRef)
+                    if parsed.asJSON { return self.jsonResult(["linked": "true", "documentID": docID, "issue": issueRef]) }
+                    return CLIResult(exitCode: 0, stdout: "Linked \(docID) <-> \(issueRef)\n")
+                }
+            }
+        case "unlink":
+            switch parseCommon(arguments: rest, allowFlags: [], allowOptions: ["--data-dir", "--issue"]) {
+            case .failure(let r): return r
+            case .success(let parsed):
+                guard let docID = parsed.positionals.first, let issueRef = parsed.singleOption("--issue") else {
+                    return errorResult(code: "invalid_arguments", message: "doc unlink <DOC_ID> --issue <KEY|ID> を指定してください。", exitCode: 2, asJSON: parsed.asJSON)
+                }
+                return withDatabase(dataDir: parsed.singleOption("--data-dir"), environment: environment, asJSON: parsed.asJSON) { _, repo in
+                    try repo.unlinkDocumentIssue(documentID: docID, issueIDOrKey: issueRef)
+                    if parsed.asJSON { return self.jsonResult(["unlinked": "true", "documentID": docID, "issue": issueRef]) }
+                    return CLIResult(exitCode: 0, stdout: "Unlinked \(docID) <-> \(issueRef)\n")
+                }
+            }
+        default:
+            return errorResult(code: "invalid_arguments", message: "不明な doc サブコマンドです: \(sub)", exitCode: 2, asJSON: false)
+        }
+    }
+
+    private func runEvent(arguments: [String], environment: [String: String]) -> CLIResult {
+        guard let sub = arguments.first, sub == "list" else {
+            return errorResult(code: "invalid_arguments", message: "event list を指定してください。", exitCode: 2, asJSON: false)
+        }
+        let rest = Array(arguments.dropFirst())
+        switch parseCommon(arguments: rest, allowFlags: [], allowOptions: ["--data-dir", "--since", "--project", "--limit"], allowMultiOptions: ["--event"]) {
+        case .failure(let r): return r
+        case .success(let parsed):
+            let since = parsed.singleOption("--since").flatMap(Int64.init) ?? 0
+            let limit = parsed.singleOption("--limit").flatMap(Int.init) ?? 100
+            let eventTypes = parsed.multiOptions["--event"]
+            return withDatabase(dataDir: parsed.singleOption("--data-dir"), environment: environment, asJSON: parsed.asJSON) { _, repo in
+                let events = try repo.listWorkspaceEvents(
+                    afterSeq: since,
+                    projectIDOrKey: parsed.singleOption("--project"),
+                    eventTypes: eventTypes,
+                    limit: limit
+                )
+                if parsed.asJSON { return self.jsonResult(events) }
+                if events.isEmpty { return CLIResult(exitCode: 0, stdout: "(no events)\n") }
+                return CLIResult(exitCode: 0, stdout: events.map { "\($0.seq)\t\($0.eventType)\t\($0.entityID)" }.joined(separator: "\n") + "\n")
+            }
+        }
+    }
+
     // MARK: - Helpers
 
     private struct ParsedArgs {
@@ -714,7 +932,7 @@ public struct CLIRunner: Sendable {
     }
 
     private static let helpText = """
-    localplan - LocalPlan headless CLI (Phase 2)
+    localplan - LocalPlan headless CLI (Phase 3)
 
     USAGE:
       localplan --version
@@ -734,9 +952,18 @@ public struct CLIRunner: Sendable {
       localplan cycle rollover --from <ID> --to <ID> [--data-dir <path>] [--json]
       localplan initiative list [--data-dir <path>] [--json]
       localplan initiative create --name <NAME> [--target <DATE>] [--status <S>] [--data-dir <path>] [--json]
+      localplan doc list --project <KEY|ID> [--query <Q>] [--data-dir <path>] [--json]
+      localplan doc get <DOC_ID> [--data-dir <path>] [--json]
+      localplan doc create --project <KEY|ID> --title <TITLE> [--body <MD>] [--parent <DOC_ID>] [--data-dir <path>] [--json]
+      localplan doc update <DOC_ID> [--title <TITLE>] [--body <MD>] [--parent <DOC_ID>] [--clear-parent] [--data-dir <path>] [--json]
+      localplan doc delete <DOC_ID> [--data-dir <path>] [--json]
+      localplan doc link <DOC_ID> --issue <KEY|ID> [--data-dir <path>] [--json]
+      localplan doc unlink <DOC_ID> --issue <KEY|ID> [--data-dir <path>] [--json]
+      localplan event list [--since <SEQ>] [--project <KEY|ID>] [--event <TYPE>...] [--limit <N>] [--data-dir <path>] [--json]
       localplan export json --output <DIR> [--data-dir <path>] [--json]
       localplan export markdown --output <DIR> [--project <KEY|ID>] [--data-dir <path>] [--json]
       localplan import json --input <DIR> [--data-dir <path>] [--json]
+      localplan watch [--data-dir <path>] [--since <SEQ> | --from-start] [--project <KEY|ID>] [--event <TYPE>...] [--once] [--poll-ms <MS>]
       localplan mcp [--data-dir <path>]
       localplan serve [--data-dir <path>] [--port <PORT>] [--host 127.0.0.1]
 

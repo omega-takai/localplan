@@ -65,6 +65,11 @@ struct LocalPlanCommand {
             return
         }
 
+        if arguments.first == "watch" {
+            await runWatch(runner: runner, arguments: Array(arguments.dropFirst()), environment: environment)
+            return
+        }
+
         let result = runner.run(arguments: arguments, environment: environment)
         if !result.stdout.isEmpty {
             FileHandle.standardOutput.write(Data(result.stdout.utf8))
@@ -140,6 +145,80 @@ struct LocalPlanCommand {
             exit(0)
         } catch {
             let msg = "error[mcp_failed]: \(error.localizedDescription)\n"
+            FileHandle.standardError.write(Data(msg.utf8))
+            exit(5)
+        }
+    }
+
+    private static func runWatch(
+        runner: CLIRunner,
+        arguments: [String],
+        environment: [String: String]
+    ) async {
+        let options: WatchOptions
+        switch runner.parseWatchOptions(arguments: arguments) {
+        case .success(let parsed):
+            options = parsed
+        case .failure(let result):
+            if !result.stdout.isEmpty { FileHandle.standardOutput.write(Data(result.stdout.utf8)) }
+            if !result.stderr.isEmpty { FileHandle.standardError.write(Data(result.stderr.utf8)) }
+            exit(result.exitCode)
+        }
+
+        do {
+            let layout = try DataDirectoryResolver().resolve(
+                cliOption: options.dataDirectory,
+                environment: environment
+            )
+            let db = try AppDatabase.open(layout: layout)
+            let repo = GRDBWorkspaceRepository(database: db)
+            let watcher = try EventStreamWatcher(repository: repo, options: options)
+
+            let emitLock = NSLock()
+            let emitPending: @Sendable () -> Void = {
+                emitLock.withLock {
+                    do {
+                        let lines = try watcher.drainNextLines()
+                        for line in lines {
+                            FileHandle.standardOutput.write(Data((line + "\n").utf8))
+                        }
+                    } catch {
+                        let msg = "error[watch_read_failed]: \(error.localizedDescription)\n"
+                        FileHandle.standardError.write(Data(msg.utf8))
+                    }
+                }
+            }
+
+            emitPending()
+            if options.once {
+                exit(0)
+            }
+
+            let observer = DatabaseChangeObserver(dataDirectoryURL: layout.rootURL, debounceMilliseconds: 100)
+            observer.start {
+                emitPending()
+            }
+
+            let pollQueue = DispatchQueue(label: "dev.localplan.watch-poll")
+            let timer = DispatchSource.makeTimerSource(queue: pollQueue)
+            timer.schedule(
+                deadline: .now() + .milliseconds(options.pollIntervalMilliseconds),
+                repeating: .milliseconds(options.pollIntervalMilliseconds)
+            )
+            timer.setEventHandler {
+                emitPending()
+            }
+            timer.resume()
+
+            let waiter = SignalWaiter()
+            await waiter.wait()
+
+            timer.cancel()
+            observer.stop()
+            emitPending()
+            exit(0)
+        } catch {
+            let msg = "error[watch_failed]: \(error.localizedDescription)\n"
             FileHandle.standardError.write(Data(msg.utf8))
             exit(5)
         }
