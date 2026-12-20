@@ -60,6 +60,16 @@ public struct CLIRunner: Sendable {
             return runColumn(arguments: Array(arguments.dropFirst()), environment: environment)
         case "issue":
             return runIssue(arguments: Array(arguments.dropFirst()), environment: environment)
+        case "cycle":
+            return runCycle(arguments: Array(arguments.dropFirst()), environment: environment)
+        case "initiative":
+            return runInitiative(arguments: Array(arguments.dropFirst()), environment: environment)
+        case "export":
+            return runExport(arguments: Array(arguments.dropFirst()), environment: environment)
+        case "import":
+            return runImport(arguments: Array(arguments.dropFirst()), environment: environment)
+        case "mcp":
+            return CLIResult(exitCode: 2, stderr: "error[invalid_context]: mcp は CLI エントリポイント経由で実行してください。\n")
         case "serve":
             switch parseServeOptions(arguments: Array(arguments.dropFirst())) {
             case .failure(let result):
@@ -231,7 +241,7 @@ public struct CLIRunner: Sendable {
             switch parseCommon(
                 arguments: rest,
                 allowFlags: ["--include-archived"],
-                allowOptions: ["--data-dir", "--project", "--column", "--priority", "--label", "--query"]
+                allowOptions: ["--data-dir", "--project", "--column", "--priority", "--label", "--cycle", "--initiative", "--query"]
             ) {
             case .failure(let r): return r
             case .success(let parsed):
@@ -248,6 +258,8 @@ public struct CLIRunner: Sendable {
                         columnIdentifier: parsed.singleOption("--column"),
                         priority: priority,
                         labelNameOrID: parsed.singleOption("--label"),
+                        cycleID: parsed.singleOption("--cycle"),
+                        initiativeID: parsed.singleOption("--initiative"),
                         query: parsed.singleOption("--query"),
                         includeArchived: parsed.flags.contains("--include-archived")
                     ))
@@ -277,7 +289,7 @@ public struct CLIRunner: Sendable {
             switch parseCommon(
                 arguments: rest,
                 allowFlags: [],
-                allowOptions: ["--data-dir", "--project", "--title", "--body", "--column", "--priority", "--due", "--parent", "--idempotency-key"],
+                allowOptions: ["--data-dir", "--project", "--title", "--body", "--column", "--priority", "--start", "--due", "--cycle", "--initiative", "--parent", "--idempotency-key"],
                 allowMultiOptions: ["--label"]
             ) {
             case .failure(let r): return r
@@ -292,6 +304,13 @@ public struct CLIRunner: Sendable {
                         return errorResult(code: "invalid_arguments", message: "不正な --priority です: \(rawPriority)", exitCode: 2, asJSON: parsed.asJSON)
                     }
                     priority = p
+                }
+                var startDate: Date?
+                if let rawStart = parsed.singleOption("--start") {
+                    guard let d = DateFormatting.parse(rawStart) else {
+                        return errorResult(code: "invalid_arguments", message: "--start は ISO-8601 または YYYY-MM-DD 形式で指定してください。", exitCode: 2, asJSON: parsed.asJSON)
+                    }
+                    startDate = d
                 }
                 var dueDate: Date?
                 if let rawDue = parsed.singleOption("--due") {
@@ -308,7 +327,10 @@ public struct CLIRunner: Sendable {
                         columnIdentifier: parsed.singleOption("--column"),
                         parentIDOrKey: parsed.singleOption("--parent"),
                         priority: priority,
+                        startDate: startDate,
                         dueDate: dueDate,
+                        cycleID: parsed.singleOption("--cycle"),
+                        initiativeID: parsed.singleOption("--initiative"),
                         labels: parsed.multiOptions["--label"] ?? [],
                         idempotencyKey: parsed.singleOption("--idempotency-key")
                     ))
@@ -321,8 +343,8 @@ public struct CLIRunner: Sendable {
         case "update":
             switch parseCommon(
                 arguments: rest,
-                allowFlags: ["--clear-due"],
-                allowOptions: ["--data-dir", "--title", "--body", "--column", "--priority", "--due"]
+                allowFlags: ["--clear-due", "--clear-start", "--clear-cycle", "--clear-initiative"],
+                allowOptions: ["--data-dir", "--title", "--body", "--column", "--priority", "--start", "--due", "--cycle", "--initiative"]
             ) {
             case .failure(let r): return r
             case .success(let parsed):
@@ -335,6 +357,13 @@ public struct CLIRunner: Sendable {
                         return errorResult(code: "invalid_arguments", message: "不正な --priority です: \(rawPriority)", exitCode: 2, asJSON: parsed.asJSON)
                     }
                     priority = p
+                }
+                var startDate: Date?
+                if let rawStart = parsed.singleOption("--start") {
+                    guard let d = DateFormatting.parse(rawStart) else {
+                        return errorResult(code: "invalid_arguments", message: "--start は ISO-8601 または YYYY-MM-DD 形式で指定してください。", exitCode: 2, asJSON: parsed.asJSON)
+                    }
+                    startDate = d
                 }
                 var dueDate: Date?
                 if let rawDue = parsed.singleOption("--due") {
@@ -351,8 +380,14 @@ public struct CLIRunner: Sendable {
                             bodyMarkdown: parsed.singleOption("--body"),
                             columnIdentifier: parsed.singleOption("--column"),
                             priority: priority,
+                            startDate: startDate,
+                            clearStartDate: parsed.flags.contains("--clear-start"),
                             dueDate: dueDate,
-                            clearDueDate: parsed.flags.contains("--clear-due")
+                            clearDueDate: parsed.flags.contains("--clear-due"),
+                            cycleID: parsed.singleOption("--cycle"),
+                            clearCycle: parsed.flags.contains("--clear-cycle"),
+                            initiativeID: parsed.singleOption("--initiative"),
+                            clearInitiative: parsed.flags.contains("--clear-initiative")
                         )
                     )
                     if parsed.asJSON { return self.jsonResult(issue) }
@@ -396,6 +431,167 @@ public struct CLIRunner: Sendable {
 
         default:
             return errorResult(code: "invalid_arguments", message: "不明な issue サブコマンドです: \(sub)", exitCode: 2, asJSON: false)
+        }
+    }
+
+    // MARK: - cycle / initiative / export / import
+
+    private func runCycle(arguments: [String], environment: [String: String]) -> CLIResult {
+        guard let sub = arguments.first else {
+            return errorResult(code: "invalid_arguments", message: "cycle のサブコマンド（list / create / rollover）を指定してください。", exitCode: 2, asJSON: false)
+        }
+        let rest = Array(arguments.dropFirst())
+        switch sub {
+        case "list":
+            switch parseCommon(arguments: rest, allowFlags: [], allowOptions: ["--data-dir", "--project"]) {
+            case .failure(let r): return r
+            case .success(let parsed):
+                guard let project = parsed.singleOption("--project") else {
+                    return errorResult(code: "invalid_arguments", message: "--project は必須です。", exitCode: 2, asJSON: parsed.asJSON)
+                }
+                return withDatabase(dataDir: parsed.singleOption("--data-dir"), environment: environment, asJSON: parsed.asJSON) { _, repo in
+                    let cycles = try repo.listCycles(projectIDOrKey: project)
+                    if parsed.asJSON { return self.jsonResult(cycles) }
+                    if cycles.isEmpty { return CLIResult(exitCode: 0, stdout: "(no cycles)\n") }
+                    return CLIResult(exitCode: 0, stdout: cycles.map { "\($0.id)\t[\($0.status.rawValue)]\t\($0.name)" }.joined(separator: "\n") + "\n")
+                }
+            }
+        case "create":
+            switch parseCommon(arguments: rest, allowFlags: [], allowOptions: ["--data-dir", "--project", "--name", "--description", "--start", "--end", "--status"]) {
+            case .failure(let r): return r
+            case .success(let parsed):
+                guard let project = parsed.singleOption("--project"),
+                      let name = parsed.singleOption("--name"),
+                      let rawStart = parsed.singleOption("--start"),
+                      let rawEnd = parsed.singleOption("--end"),
+                      let startDate = DateFormatting.parse(rawStart),
+                      let endDate = DateFormatting.parse(rawEnd) else {
+                    return errorResult(code: "invalid_arguments", message: "--project, --name, --start, --end（ISO-8601/YYYY-MM-DD）は必須です。", exitCode: 2, asJSON: parsed.asJSON)
+                }
+                let status = CycleStatus(rawValue: parsed.singleOption("--status") ?? "planned") ?? .planned
+                return withDatabase(dataDir: parsed.singleOption("--data-dir"), environment: environment, asJSON: parsed.asJSON) { _, repo in
+                    let cycle = try repo.createCycle(projectIDOrKey: project, name: name, description: parsed.singleOption("--description") ?? "", startDate: startDate, endDate: endDate, status: status)
+                    if parsed.asJSON { return self.jsonResult(cycle) }
+                    return CLIResult(exitCode: 0, stdout: "Created cycle \(cycle.name) (\(cycle.id))\n")
+                }
+            }
+        case "rollover":
+            switch parseCommon(arguments: rest, allowFlags: [], allowOptions: ["--data-dir", "--from", "--to"]) {
+            case .failure(let r): return r
+            case .success(let parsed):
+                guard let fromID = parsed.singleOption("--from"), let toID = parsed.singleOption("--to") else {
+                    return errorResult(code: "invalid_arguments", message: "--from と --to は必須です。", exitCode: 2, asJSON: parsed.asJSON)
+                }
+                return withDatabase(dataDir: parsed.singleOption("--data-dir"), environment: environment, asJSON: parsed.asJSON) { _, repo in
+                    let result = try repo.rolloverCycle(fromCycleID: fromID, toCycleID: toID)
+                    if parsed.asJSON { return self.jsonResult(result) }
+                    return CLIResult(exitCode: 0, stdout: "Moved \(result.movedIssueCount) issues\n")
+                }
+            }
+        default:
+            return errorResult(code: "invalid_arguments", message: "不明な cycle サブコマンドです: \(sub)", exitCode: 2, asJSON: false)
+        }
+    }
+
+    private func runInitiative(arguments: [String], environment: [String: String]) -> CLIResult {
+        guard let sub = arguments.first else {
+            return errorResult(code: "invalid_arguments", message: "initiative のサブコマンド（list / create）を指定してください。", exitCode: 2, asJSON: false)
+        }
+        let rest = Array(arguments.dropFirst())
+        switch sub {
+        case "list":
+            switch parseCommon(arguments: rest, allowFlags: [], allowOptions: ["--data-dir"]) {
+            case .failure(let r): return r
+            case .success(let parsed):
+                return withDatabase(dataDir: parsed.singleOption("--data-dir"), environment: environment, asJSON: parsed.asJSON) { _, repo in
+                    let items = try repo.listInitiatives()
+                    if parsed.asJSON { return self.jsonResult(items) }
+                    if items.isEmpty { return CLIResult(exitCode: 0, stdout: "(no initiatives)\n") }
+                    return CLIResult(exitCode: 0, stdout: items.map { "\($0.id)\t[\($0.status.rawValue)]\t\($0.name)" }.joined(separator: "\n") + "\n")
+                }
+            }
+        case "create":
+            switch parseCommon(arguments: rest, allowFlags: [], allowOptions: ["--data-dir", "--name", "--description", "--status", "--target"]) {
+            case .failure(let r): return r
+            case .success(let parsed):
+                guard let name = parsed.singleOption("--name") else {
+                    return errorResult(code: "invalid_arguments", message: "--name は必須です。", exitCode: 2, asJSON: parsed.asJSON)
+                }
+                let targetDate = parsed.singleOption("--target").flatMap(DateFormatting.parse)
+                let status = InitiativeStatus(rawValue: parsed.singleOption("--status") ?? "planned") ?? .planned
+                return withDatabase(dataDir: parsed.singleOption("--data-dir"), environment: environment, asJSON: parsed.asJSON) { _, repo in
+                    let item = try repo.createInitiative(name: name, description: parsed.singleOption("--description") ?? "", status: status, targetDate: targetDate)
+                    if parsed.asJSON { return self.jsonResult(item) }
+                    return CLIResult(exitCode: 0, stdout: "Created initiative \(item.name) (\(item.id))\n")
+                }
+            }
+        default:
+            return errorResult(code: "invalid_arguments", message: "不明な initiative サブコマンドです: \(sub)", exitCode: 2, asJSON: false)
+        }
+    }
+
+    private func runExport(arguments: [String], environment: [String: String]) -> CLIResult {
+        guard let format = arguments.first else {
+            return errorResult(code: "invalid_arguments", message: "export json|markdown --output <DIR> を指定してください。", exitCode: 2, asJSON: false)
+        }
+        let rest = Array(arguments.dropFirst())
+        switch format {
+        case "json":
+            switch parseCommon(arguments: rest, allowFlags: [], allowOptions: ["--data-dir", "--output"]) {
+            case .failure(let r): return r
+            case .success(let parsed):
+                guard let output = parsed.singleOption("--output") else {
+                    return errorResult(code: "invalid_arguments", message: "--output は必須です。", exitCode: 2, asJSON: parsed.asJSON)
+                }
+                return withDatabase(dataDir: parsed.singleOption("--data-dir"), environment: environment, asJSON: parsed.asJSON) { db, _ in
+                    guard let layout = db.layout else { throw DomainError.invalidInput("layout unavailable") }
+                    let exporter = WorkspaceExporter(database: db, attachmentStore: AttachmentStore(layout: layout))
+                    let outURL = URL(fileURLWithPath: (output as NSString).expandingTildeInPath, isDirectory: true)
+                    let report = try exporter.exportJSON(to: outURL)
+                    if parsed.asJSON { return self.jsonResult(report) }
+                    return CLIResult(exitCode: 0, stdout: "Exported \(report.projectCount) projects, \(report.issueCount) issues, \(report.attachmentCount) attachments to \(report.outputDirectory)\n")
+                }
+            }
+        case "markdown":
+            switch parseCommon(arguments: rest, allowFlags: [], allowOptions: ["--data-dir", "--output", "--project"]) {
+            case .failure(let r): return r
+            case .success(let parsed):
+                guard let output = parsed.singleOption("--output") else {
+                    return errorResult(code: "invalid_arguments", message: "--output は必須です。", exitCode: 2, asJSON: parsed.asJSON)
+                }
+                return withDatabase(dataDir: parsed.singleOption("--data-dir"), environment: environment, asJSON: parsed.asJSON) { db, _ in
+                    guard let layout = db.layout else { throw DomainError.invalidInput("layout unavailable") }
+                    let exporter = WorkspaceExporter(database: db, attachmentStore: AttachmentStore(layout: layout))
+                    let outURL = URL(fileURLWithPath: (output as NSString).expandingTildeInPath, isDirectory: true)
+                    let report = try exporter.exportMarkdown(to: outURL, projectIDOrKey: parsed.singleOption("--project"))
+                    if parsed.asJSON { return self.jsonResult(report) }
+                    return CLIResult(exitCode: 0, stdout: "Exported \(report.issueCount) markdown issues to \(report.outputDirectory)\n")
+                }
+            }
+        default:
+            return errorResult(code: "invalid_arguments", message: "不明な export 形式です: \(format)", exitCode: 2, asJSON: false)
+        }
+    }
+
+    private func runImport(arguments: [String], environment: [String: String]) -> CLIResult {
+        guard let format = arguments.first, format == "json" else {
+            return errorResult(code: "invalid_arguments", message: "import json --input <DIR> を指定してください。", exitCode: 2, asJSON: false)
+        }
+        let rest = Array(arguments.dropFirst())
+        switch parseCommon(arguments: rest, allowFlags: [], allowOptions: ["--data-dir", "--input"]) {
+        case .failure(let r): return r
+        case .success(let parsed):
+            guard let input = parsed.singleOption("--input") else {
+                return errorResult(code: "invalid_arguments", message: "--input は必須です。", exitCode: 2, asJSON: parsed.asJSON)
+            }
+            return withDatabase(dataDir: parsed.singleOption("--data-dir"), environment: environment, asJSON: parsed.asJSON) { db, _ in
+                guard let layout = db.layout else { throw DomainError.invalidInput("layout unavailable") }
+                let exporter = WorkspaceExporter(database: db, attachmentStore: AttachmentStore(layout: layout), notifier: DarwinDatabaseChangeNotifier())
+                let inURL = URL(fileURLWithPath: (input as NSString).expandingTildeInPath, isDirectory: true)
+                let report = try exporter.importJSON(from: inURL)
+                if parsed.asJSON { return self.jsonResult(report) }
+                return CLIResult(exitCode: 0, stdout: "Imported \(report.projectCount) projects, \(report.issueCount) issues, \(report.attachmentCount) attachments\n")
+            }
         }
     }
 
@@ -518,7 +714,7 @@ public struct CLIRunner: Sendable {
     }
 
     private static let helpText = """
-    localplan - LocalPlan headless CLI (Phase 1-A)
+    localplan - LocalPlan headless CLI (Phase 2)
 
     USAGE:
       localplan --version
@@ -527,12 +723,21 @@ public struct CLIRunner: Sendable {
       localplan project list [--data-dir <path>] [--include-archived] [--json]
       localplan project create --key <KEY> --name <NAME> [--description <TEXT>] [--data-dir <path>] [--json]
       localplan column list --project <KEY|ID> [--data-dir <path>] [--json]
-      localplan issue list [--project <KEY|ID>] [--column <COL>] [--priority <P>] [--label <NAME>] [--query <Q>] [--include-archived] [--data-dir <path>] [--json]
+      localplan issue list [--project <KEY|ID>] [--column <COL>] [--priority <P>] [--label <NAME>] [--cycle <ID>] [--initiative <ID>] [--query <Q>] [--include-archived] [--data-dir <path>] [--json]
       localplan issue get <KEY|ID> [--data-dir <path>] [--json]
-      localplan issue create --project <KEY|ID> --title <TITLE> [--body <MD>] [--column <COL>] [--priority <P>] [--due <DATE>] [--label <NAME>...] [--parent <KEY|ID>] [--idempotency-key <KEY>] [--data-dir <path>] [--json]
-      localplan issue update <KEY|ID> [--title <TITLE>] [--body <MD>] [--column <COL>] [--priority <P>] [--due <DATE>] [--clear-due] [--data-dir <path>] [--json]
+      localplan issue create --project <KEY|ID> --title <TITLE> [--body <MD>] [--column <COL>] [--priority <P>] [--start <DATE>] [--due <DATE>] [--cycle <ID>] [--initiative <ID>] [--label <NAME>...] [--parent <KEY|ID>] [--idempotency-key <KEY>] [--data-dir <path>] [--json]
+      localplan issue update <KEY|ID> [--title <TITLE>] [--body <MD>] [--column <COL>] [--priority <P>] [--start <DATE>] [--clear-start] [--due <DATE>] [--clear-due] [--cycle <ID>] [--clear-cycle] [--initiative <ID>] [--clear-initiative] [--data-dir <path>] [--json]
       localplan issue move <KEY|ID> --column <COL> [--data-dir <path>] [--json]
       localplan issue comment add <KEY|ID> --body <MD> [--data-dir <path>] [--json]
+      localplan cycle list --project <KEY|ID> [--data-dir <path>] [--json]
+      localplan cycle create --project <KEY|ID> --name <NAME> --start <DATE> --end <DATE> [--status <S>] [--data-dir <path>] [--json]
+      localplan cycle rollover --from <ID> --to <ID> [--data-dir <path>] [--json]
+      localplan initiative list [--data-dir <path>] [--json]
+      localplan initiative create --name <NAME> [--target <DATE>] [--status <S>] [--data-dir <path>] [--json]
+      localplan export json --output <DIR> [--data-dir <path>] [--json]
+      localplan export markdown --output <DIR> [--project <KEY|ID>] [--data-dir <path>] [--json]
+      localplan import json --input <DIR> [--data-dir <path>] [--json]
+      localplan mcp [--data-dir <path>]
       localplan serve [--data-dir <path>] [--port <PORT>] [--host 127.0.0.1]
 
     ENVIRONMENT:

@@ -67,6 +67,23 @@ public struct HTTPAPIRouter: Sendable {
             } else if segments.count == 4 && segments[0] == "v1" && segments[1] == "projects" && segments[3] == "columns" && request.method == "GET" {
                 let columns = try repository.listColumns(projectIDOrKey: segments[2])
                 return .json(columns, statusCode: 200)
+            } else if segments.count == 4 && segments[0] == "v1" && segments[1] == "projects" && segments[3] == "cycles" && request.method == "GET" {
+                let cycles = try repository.listCycles(projectIDOrKey: segments[2])
+                return .json(cycles, statusCode: 200)
+            } else if segments.count == 4 && segments[0] == "v1" && segments[1] == "projects" && segments[3] == "cycles" && request.method == "POST" {
+                return try handleCreateCycle(projectIDOrKey: segments[2], request: request)
+            } else if segments.count == 4 && segments[0] == "v1" && segments[1] == "cycles" && segments[3] == "rollover" && request.method == "POST" {
+                return try handleRolloverCycle(fromCycleID: segments[2], request: request)
+            } else if segments == ["v1", "initiatives"] && request.method == "GET" {
+                let items = try repository.listInitiatives()
+                return .json(items, statusCode: 200)
+            } else if segments == ["v1", "initiatives"] && request.method == "POST" {
+                return try handleCreateInitiative(request)
+            } else if segments.count == 4 && segments[0] == "v1" && segments[1] == "projects" && segments[3] == "custom-fields" && request.method == "GET" {
+                let fields = try repository.listCustomFields(projectIDOrKey: segments[2])
+                return .json(fields, statusCode: 200)
+            } else if segments.count == 4 && segments[0] == "v1" && segments[1] == "projects" && segments[3] == "custom-fields" && request.method == "POST" {
+                return try handleCreateCustomField(projectIDOrKey: segments[2], request: request)
             } else if segments == ["v1", "issues"] && request.method == "GET" {
                 return try handleListIssues(request)
             } else if segments == ["v1", "issues"] && request.method == "POST" {
@@ -136,6 +153,8 @@ public struct HTTPAPIRouter: Sendable {
             columnIdentifier: request.queryItems["column"],
             priority: priority,
             labelNameOrID: request.queryItems["label"],
+            cycleID: request.queryItems["cycle"],
+            initiativeID: request.queryItems["initiative"],
             query: request.queryItems["q"],
             includeArchived: request.queryItems["include_archived"] == "true",
             limit: request.queryItems["limit"].flatMap(Int.init),
@@ -155,7 +174,10 @@ public struct HTTPAPIRouter: Sendable {
             let issueTypeID: String?
             let parent: String?
             let priority: String?
+            let startDate: String?
             let dueDate: String?
+            let cycleId: String?
+            let initiativeId: String?
             let labels: [String]?
             let idempotencyKey: String?
         }
@@ -169,6 +191,16 @@ public struct HTTPAPIRouter: Sendable {
             priority = parsed
         } else {
             priority = .none
+        }
+
+        let startDate: Date?
+        if let rawStart = body.startDate, !rawStart.isEmpty {
+            guard let parsed = DateFormatting.parse(rawStart) else {
+                throw DomainError.invalidInput("startDate は ISO-8601 または YYYY-MM-DD 形式で指定してください。")
+            }
+            startDate = parsed
+        } else {
+            startDate = nil
         }
 
         let dueDate: Date?
@@ -190,7 +222,10 @@ public struct HTTPAPIRouter: Sendable {
             issueTypeID: body.issueTypeID,
             parentIDOrKey: body.parent,
             priority: priority,
+            startDate: startDate,
             dueDate: dueDate,
+            cycleID: body.cycleId,
+            initiativeID: body.initiativeId,
             labels: body.labels ?? [],
             idempotencyKey: idempotencyKey
         ))
@@ -206,8 +241,14 @@ public struct HTTPAPIRouter: Sendable {
             let body: String?
             let column: String?
             let priority: String?
+            let startDate: String?
+            let clearStartDate: Bool?
             let dueDate: String?
             let clearDueDate: Bool?
+            let cycleId: String?
+            let clearCycle: Bool?
+            let initiativeId: String?
+            let clearInitiative: Bool?
             let position: Double?
             let isArchived: Bool?
             let parent: String?
@@ -221,6 +262,14 @@ public struct HTTPAPIRouter: Sendable {
                 throw DomainError.invalidInput("不正な priority 指定です: \(rawPriority)")
             }
             priority = parsed
+        }
+
+        var startDate: Date?
+        if let rawStart = body.startDate, !rawStart.isEmpty {
+            guard let parsed = DateFormatting.parse(rawStart) else {
+                throw DomainError.invalidInput("startDate は ISO-8601 または YYYY-MM-DD 形式で指定してください。")
+            }
+            startDate = parsed
         }
 
         var dueDate: Date?
@@ -240,13 +289,91 @@ public struct HTTPAPIRouter: Sendable {
                 parentIDOrKey: body.parent,
                 clearParent: body.clearParent ?? false,
                 priority: priority,
+                startDate: startDate,
+                clearStartDate: body.clearStartDate ?? false,
                 dueDate: dueDate,
                 clearDueDate: body.clearDueDate ?? false,
+                cycleID: body.cycleId,
+                clearCycle: body.clearCycle ?? false,
+                initiativeID: body.initiativeId,
+                clearInitiative: body.clearInitiative ?? false,
                 position: body.position,
                 isArchived: body.isArchived
             )
         )
         return .json(updated, statusCode: 200)
+    }
+
+    private func handleCreateCycle(projectIDOrKey: String, request: HTTPRequest) throws -> HTTPResponse {
+        struct Body: Decodable {
+            let name: String
+            let description: String?
+            let startDate: String
+            let endDate: String
+            let status: String?
+        }
+        let body = try JSONDecoder().decode(Body.self, from: request.body)
+        guard let startDate = DateFormatting.parse(body.startDate),
+              let endDate = DateFormatting.parse(body.endDate) else {
+            throw DomainError.invalidInput("startDate / endDate は ISO-8601 または YYYY-MM-DD 形式で指定してください。")
+        }
+        let status = CycleStatus(rawValue: body.status ?? "planned") ?? .planned
+        let cycle = try repository.createCycle(
+            projectIDOrKey: projectIDOrKey,
+            name: body.name,
+            description: body.description ?? "",
+            startDate: startDate,
+            endDate: endDate,
+            status: status
+        )
+        return .json(cycle, statusCode: 201)
+    }
+
+    private func handleRolloverCycle(fromCycleID: String, request: HTTPRequest) throws -> HTTPResponse {
+        struct Body: Decodable {
+            let toCycleId: String
+        }
+        let body = try JSONDecoder().decode(Body.self, from: request.body)
+        let result = try repository.rolloverCycle(fromCycleID: fromCycleID, toCycleID: body.toCycleId)
+        return .json(result, statusCode: 200)
+    }
+
+    private func handleCreateInitiative(_ request: HTTPRequest) throws -> HTTPResponse {
+        struct Body: Decodable {
+            let name: String
+            let description: String?
+            let status: String?
+            let targetDate: String?
+        }
+        let body = try JSONDecoder().decode(Body.self, from: request.body)
+        let status = InitiativeStatus(rawValue: body.status ?? "planned") ?? .planned
+        let targetDate = body.targetDate.flatMap(DateFormatting.parse)
+        let item = try repository.createInitiative(
+            name: body.name,
+            description: body.description ?? "",
+            status: status,
+            targetDate: targetDate
+        )
+        return .json(item, statusCode: 201)
+    }
+
+    private func handleCreateCustomField(projectIDOrKey: String, request: HTTPRequest) throws -> HTTPResponse {
+        struct Body: Decodable {
+            let name: String
+            let fieldType: String
+            let options: [String]?
+        }
+        let body = try JSONDecoder().decode(Body.self, from: request.body)
+        guard let fieldType = CustomFieldType(rawValue: body.fieldType) else {
+            throw DomainError.invalidInput("不正な fieldType です: \(body.fieldType)")
+        }
+        let field = try repository.createCustomField(
+            projectIDOrKey: projectIDOrKey,
+            name: body.name,
+            fieldType: fieldType,
+            options: body.options ?? []
+        )
+        return .json(field, statusCode: 201)
     }
 
     private func handleCreateComment(idOrKey: String, request: HTTPRequest) throws -> HTTPResponse {

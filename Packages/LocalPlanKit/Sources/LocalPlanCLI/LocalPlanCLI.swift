@@ -60,6 +60,11 @@ struct LocalPlanCommand {
             return
         }
 
+        if arguments.first == "mcp" {
+            runMCP(arguments: Array(arguments.dropFirst()), environment: environment)
+            return
+        }
+
         let result = runner.run(arguments: arguments, environment: environment)
         if !result.stdout.isEmpty {
             FileHandle.standardOutput.write(Data(result.stdout.utf8))
@@ -107,6 +112,34 @@ struct LocalPlanCommand {
             exit(0)
         } catch {
             let msg = "error[serve_failed]: \(error.localizedDescription)\n"
+            FileHandle.standardError.write(Data(msg.utf8))
+            exit(5)
+        }
+    }
+
+    private static func runMCP(arguments: [String], environment: [String: String]) {
+        var dataDir: String?
+        var i = 0
+        while i < arguments.count {
+            if arguments[i] == "--data-dir", i + 1 < arguments.count {
+                i += 1
+                dataDir = arguments[i]
+            } else {
+                let msg = "error[invalid_arguments]: 不明なオプションです: \(arguments[i])\n"
+                FileHandle.standardError.write(Data(msg.utf8))
+                exit(2)
+            }
+            i += 1
+        }
+
+        do {
+            let layout = try DataDirectoryResolver().resolve(cliOption: dataDir, environment: environment)
+            let db = try AppDatabase.open(layout: layout)
+            let repo = GRDBWorkspaceRepository(database: db, notifier: DarwinDatabaseChangeNotifier())
+            MCPStdioRunner.run(repository: repo)
+            exit(0)
+        } catch {
+            let msg = "error[mcp_failed]: \(error.localizedDescription)\n"
             FileHandle.standardError.write(Data(msg.utf8))
             exit(5)
         }
