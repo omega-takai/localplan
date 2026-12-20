@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build, Test & Security Check (macOS 26)
+    runs-on: macos-26
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show toolchain versions
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+          sqlite3 --version
+
+      - name: Cache SwiftPM build artifacts
+        uses: actions/cache@v4
+        with:
+          path: Packages/LocalPlanKit/.build
+          key: swiftpm-debug-${{ runner.os }}-${{ hashFiles('Packages/LocalPlanKit/Package.resolved') }}
+          restore-keys: |
+            swiftpm-debug-${{ runner.os }}-
+
+      - name: Run SwiftPM tests
+        run: swift test --package-path Packages/LocalPlanKit
+
+      - name: Build localplan CLI
+        run: swift build --package-path Packages/LocalPlanKit --product localplan
+
+      - name: Smoke-test localplan CLI, watch & MCP
+        run: ./scripts/smoke-test-cli.sh Packages/LocalPlanKit/.build/debug/localplan
+
+      - name: Build LocalPlan.app (Debug, ad-hoc)
+        run: |
+          xcodebuild \
+            -project LocalPlan.xcodeproj \
+            -scheme LocalPlan \
+            -configuration Debug \
+            -derivedDataPath "${RUNNER_TEMP}/derived" \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build
+
+      - name: Verify entitlements & repository hygiene
+        run: ./scripts/verify-security-and-hygiene.sh "${RUNNER_TEMP}/derived/Build/Products/Debug/LocalPlan.app"

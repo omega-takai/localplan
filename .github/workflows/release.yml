@@ -1,0 +1,102 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Release (macOS 26)
+    runs-on: macos-26
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show toolchain versions
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Cache SwiftPM build artifacts
+        uses: actions/cache@v4
+        with:
+          path: Packages/LocalPlanKit/.build
+          key: swiftpm-release-${{ runner.os }}-${{ hashFiles('Packages/LocalPlanKit/Package.resolved') }}
+          restore-keys: |
+            swiftpm-release-${{ runner.os }}-
+
+      - name: Run SwiftPM tests
+        run: swift test --package-path Packages/LocalPlanKit
+
+      - name: Build localplan CLI (Release)
+        run: swift build -c release --package-path Packages/LocalPlanKit --product localplan
+
+      - name: Smoke-test localplan CLI (Release)
+        run: ./scripts/smoke-test-cli.sh Packages/LocalPlanKit/.build/release/localplan
+
+      - name: Build LocalPlan.app (Release, ad-hoc)
+        run: |
+          xcodebuild \
+            -project LocalPlan.xcodeproj \
+            -scheme LocalPlan \
+            -configuration Release \
+            -derivedDataPath "${RUNNER_TEMP}/release-derived" \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build
+
+      - name: Verify entitlements & repository hygiene
+        run: ./scripts/verify-security-and-hygiene.sh "${RUNNER_TEMP}/release-derived/Build/Products/Release/LocalPlan.app"
+
+      - name: Package release artifacts
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="dev-${GITHUB_SHA:0:7}"
+          fi
+          mkdir -p dist
+          tar -czf "dist/localplan-${VERSION}-macos-arm64.tar.gz" -C Packages/LocalPlanKit/.build/release localplan
+          ditto -c -k --sequesterRsrc --keepParent \
+            "${RUNNER_TEMP}/release-derived/Build/Products/Release/LocalPlan.app" \
+            "dist/LocalPlan-${VERSION}-macos-arm64-adhoc.zip"
+          (cd dist && shasum -a 256 localplan-*.tar.gz LocalPlan-*.zip > SHA256SUMS.txt)
+          ls -la dist
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: localplan-macos-arm64
+          path: dist/*
+          retention-days: 14
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "LocalPlan ${GITHUB_REF_NAME}" \
+            --generate-notes
+          cat <<'EOF' > /tmp/release-footer.md
+
+          ---
+          ### Artifacts
+          - `localplan-*-macos-arm64.tar.gz` — Headless `localplan` CLI (`serve`, `mcp`, `watch`, `doc`, `issue`, etc.)
+          - `LocalPlan-*-macos-arm64-adhoc.zip` — `LocalPlan.app` (**ad-hoc signed / not notarized**)
+          - `SHA256SUMS.txt` — SHA-256 checksums
+
+          > **Note:** `LocalPlan.app` in this release is ad-hoc signed without notarization. For daily personal use (to avoid repeated macOS TCC prompts), building locally with `Apple Development` signing via `Local.xcconfig` is recommended.
+          EOF
+          CURRENT_NOTES="$(gh release view "${GITHUB_REF_NAME}" --json body -q .body)"
+          { printf '%s\n' "${CURRENT_NOTES}"; cat /tmp/release-footer.md; } > /tmp/release-notes.md
+          gh release edit "${GITHUB_REF_NAME}" --notes-file /tmp/release-notes.md

@@ -77,6 +77,20 @@ localplan watch --data-dir ~/LocalPlanData --from-start --once
 
 ---
 
+## CI / CD（GitHub Actions）
+
+GitHub Actions（`macos-26` ランナー）にて、Secrets 不要で動作する CI / Release ワークフローを同梱しています。
+
+- **CI（`.github/workflows/ci.yml`）**: `main` への push / PR で `swift test`、`localplan` CLI スモークテスト（`status` / `watch` / `mcp`）、`LocalPlan.app` Debug ビルド、および `scripts/verify-security-and-hygiene.sh`（Entitlements の `network.*` 不在・`WKWebView` 不使用・CLI の UI 非依存・リポジトリ衛生チェック）を実行します。
+- **Release（`.github/workflows/release.yml`）**: `v*` タグの push（例: `git tag v0.1.0 && git push origin v0.1.0`）または手動実行で、以下を生成・検証し GitHub Release（タグ実行時）へ自動添付します。
+  - `localplan-<version>-macos-arm64.tar.gz`（Release ビルド CLI バイナリ）
+  - `LocalPlan-<version>-macos-arm64-adhoc.zip`（ad-hoc 署名済み GUI アプリ・未公証）
+  - `SHA256SUMS.txt`（チェックサム）
+
+> 日常利用で macOS TCC 権限の再確認を避けたい場合は、配布 zip ではなく以下の `Local.xcconfig` 手順で **`Apple Development`** 署名ビルドを行うことを推奨します。
+
+---
+
 ## 利用・ビルド方針（個人向け OSS）
 
 本リポジトリは作者個人の利用を主目的として開発し、「使いたい人はどうぞ」というスタンスで公開するオープンソースプロジェクトです。公式の公証済みバイナリ配布（`Developer ID` 署名＋Notarization）は現時点で予定していません。
