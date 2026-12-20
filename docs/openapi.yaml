@@ -1,0 +1,1240 @@
+openapi: 3.1.0
+info:
+  title: LocalPlan Local HTTP API
+  version: 0.1.0
+  description: |
+    Loopback-only HTTP/1.1 JSON REST API served by `localplan serve`.
+    Binds strictly to `127.0.0.1`. Requires `Authorization: Bearer <token>` and
+    a `Host` header matching `127.0.0.1:<port>` or `localhost:<port>`.
+    POST/PATCH require `Content-Type: application/json`. Body limit is 1 MB. No CORS headers.
+servers:
+  - url: http://127.0.0.1:{port}
+    variables:
+      port:
+        default: "47821"
+        description: Port passed to `localplan serve --port`
+security:
+  - bearerAuth: []
+
+paths:
+  /v1/health:
+    get:
+      summary: Health check and database status
+      operationId: getHealth
+      responses:
+        "200":
+          description: Server and database status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ForbiddenHost"
+
+  /v1/projects:
+    get:
+      summary: List projects
+      operationId: listProjects
+      parameters:
+        - name: include_archived
+          in: query
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Project list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Project"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ForbiddenHost"
+    post:
+      summary: Create a project
+      operationId: createProject
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key, name]
+              properties:
+                key:
+                  type: string
+                  example: LP
+                name:
+                  type: string
+                  example: LocalPlan
+                description:
+                  type: string
+      responses:
+        "201":
+          description: Created project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Project"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+
+  /v1/projects/{key}/columns:
+    get:
+      summary: List status columns for a project
+      operationId: listProjectColumns
+      parameters:
+        - $ref: "#/components/parameters/ProjectKeyOrID"
+      responses:
+        "200":
+          description: Status columns ordered by position
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ProjectColumn"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/projects/{key}/cycles:
+    get:
+      summary: List cycles for a project
+      operationId: listProjectCycles
+      parameters:
+        - $ref: "#/components/parameters/ProjectKeyOrID"
+      responses:
+        "200":
+          description: Cycle list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Cycle"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      summary: Create a cycle in a project
+      operationId: createProjectCycle
+      parameters:
+        - $ref: "#/components/parameters/ProjectKeyOrID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, startDate, endDate]
+              properties:
+                name:
+                  type: string
+                description:
+                  type: string
+                startDate:
+                  type: string
+                  description: ISO-8601 or YYYY-MM-DD
+                endDate:
+                  type: string
+                  description: ISO-8601 or YYYY-MM-DD
+                status:
+                  $ref: "#/components/schemas/CycleStatus"
+      responses:
+        "201":
+          description: Created cycle
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Cycle"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/cycles/{id}/rollover:
+    post:
+      summary: Roll over incomplete unarchived issues to another cycle
+      operationId: rolloverCycle
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [toCycleId]
+              properties:
+                toCycleId:
+                  type: string
+      responses:
+        "200":
+          description: Rollover result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CycleRolloverResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/initiatives:
+    get:
+      summary: List cross-project initiatives
+      operationId: listInitiatives
+      responses:
+        "200":
+          description: Initiative list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Initiative"
+    post:
+      summary: Create an initiative
+      operationId: createInitiative
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                description:
+                  type: string
+                status:
+                  $ref: "#/components/schemas/InitiativeStatus"
+                targetDate:
+                  type: string
+                  description: ISO-8601 or YYYY-MM-DD
+      responses:
+        "201":
+          description: Created initiative
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Initiative"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /v1/projects/{key}/custom-fields:
+    get:
+      summary: List custom field definitions for a project
+      operationId: listCustomFields
+      parameters:
+        - $ref: "#/components/parameters/ProjectKeyOrID"
+      responses:
+        "200":
+          description: Custom fields
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CustomField"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      summary: Create a custom field definition in a project
+      operationId: createCustomField
+      parameters:
+        - $ref: "#/components/parameters/ProjectKeyOrID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, fieldType]
+              properties:
+                name:
+                  type: string
+                fieldType:
+                  $ref: "#/components/schemas/CustomFieldType"
+                options:
+                  type: array
+                  items:
+                    type: string
+      responses:
+        "201":
+          description: Created custom field
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomField"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/issues:
+    get:
+      summary: Search and filter issues
+      description: Uses FTS5 trigram for queries >= 3 chars and LIKE fallback for <= 2 chars.
+      operationId: listIssues
+      parameters:
+        - name: project
+          in: query
+          schema:
+            type: string
+        - name: column
+          in: query
+          description: Column ID, name, or category (backlog, todo, in_progress, done, canceled)
+          schema:
+            type: string
+        - name: priority
+          in: query
+          description: none, low, medium, high, urgent, or 0..4
+          schema:
+            type: string
+        - name: label
+          in: query
+          schema:
+            type: string
+        - name: cycle
+          in: query
+          schema:
+            type: string
+        - name: initiative
+          in: query
+          schema:
+            type: string
+        - name: q
+          in: query
+          description: Full-text search across issue title, body, and comments
+          schema:
+            type: string
+        - name: include_archived
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: limit
+          in: query
+          schema:
+            type: integer
+        - name: offset
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Matching issues
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Issue"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+    post:
+      summary: Create an issue (supports idempotency)
+      operationId: createIssue
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Prevents duplicate issue creation across retries (e.g. `chatwork:msg-123`)
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project, title]
+              properties:
+                project:
+                  type: string
+                title:
+                  type: string
+                bodyMarkdown:
+                  type: string
+                body:
+                  type: string
+                  description: Alias for bodyMarkdown
+                column:
+                  type: string
+                issueTypeID:
+                  type: string
+                parent:
+                  type: string
+                  description: Parent issue ID or key (e.g. LP-1)
+                priority:
+                  type: string
+                  description: none, low, medium, high, urgent, or 0..4
+                startDate:
+                  type: string
+                  description: ISO-8601 or YYYY-MM-DD
+                dueDate:
+                  type: string
+                  description: ISO-8601 or YYYY-MM-DD
+                cycleId:
+                  type: string
+                initiativeId:
+                  type: string
+                labels:
+                  type: array
+                  items:
+                    type: string
+                idempotencyKey:
+                  type: string
+                  description: Fallback if Idempotency-Key header is omitted
+      responses:
+        "201":
+          description: Newly created issue
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateIssueResult"
+        "200":
+          description: "Existing issue returned via Idempotency-Key (deduplicated: true)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateIssueResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /v1/issues/{idOrKey}:
+    get:
+      summary: Get issue detail
+      operationId: getIssue
+      parameters:
+        - $ref: "#/components/parameters/IssueIDOrKey"
+      responses:
+        "200":
+          description: Detailed issue payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IssueDetail"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      summary: Update or move an issue
+      operationId: updateIssue
+      parameters:
+        - $ref: "#/components/parameters/IssueIDOrKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                bodyMarkdown:
+                  type: string
+                body:
+                  type: string
+                column:
+                  type: string
+                priority:
+                  type: string
+                startDate:
+                  type: string
+                clearStartDate:
+                  type: boolean
+                dueDate:
+                  type: string
+                clearDueDate:
+                  type: boolean
+                cycleId:
+                  type: string
+                clearCycle:
+                  type: boolean
+                initiativeId:
+                  type: string
+                clearInitiative:
+                  type: boolean
+                position:
+                  type: number
+                isArchived:
+                  type: boolean
+                parent:
+                  type: string
+                clearParent:
+                  type: boolean
+      responses:
+        "200":
+          description: Updated issue
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Issue"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/issues/{idOrKey}/comments:
+    post:
+      summary: Add a Markdown comment to an issue
+      operationId: addIssueComment
+      parameters:
+        - $ref: "#/components/parameters/IssueIDOrKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                bodyMarkdown:
+                  type: string
+                body:
+                  type: string
+                  description: Alias for bodyMarkdown
+      responses:
+        "201":
+          description: Created comment activity
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IssueActivity"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/projects/{key}/docs:
+    get:
+      summary: List or search Markdown documents in a project
+      operationId: listProjectDocs
+      parameters:
+        - $ref: "#/components/parameters/ProjectKeyOrID"
+        - name: q
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Document list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Document"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      summary: Create a Markdown document in a project
+      operationId: createProjectDoc
+      parameters:
+        - $ref: "#/components/parameters/ProjectKeyOrID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title:
+                  type: string
+                bodyMarkdown:
+                  type: string
+                body:
+                  type: string
+                parentID:
+                  type: string
+                parentId:
+                  type: string
+      responses:
+        "201":
+          description: Created document
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Document"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/docs/{id}:
+    get:
+      summary: Get document detail with revisions and linked issues
+      operationId: getDoc
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Document detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DocumentDetail"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      summary: Update a document (saves previous state as a revision)
+      operationId: updateDoc
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                bodyMarkdown:
+                  type: string
+                body:
+                  type: string
+                parentID:
+                  type: string
+                parentId:
+                  type: string
+                clearParent:
+                  type: boolean
+      responses:
+        "200":
+          description: Updated document
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Document"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      summary: Delete a document
+      operationId: deleteDoc
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Deleted confirmation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted:
+                    type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/docs/{id}/issues:
+    post:
+      summary: Link an issue to a document
+      operationId: linkDocIssue
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [issue]
+              properties:
+                issue:
+                  type: string
+                  description: Issue ID or key (e.g. LP-1)
+      responses:
+        "201":
+          description: Link confirmation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  linked:
+                    type: boolean
+                  documentID:
+                    type: string
+                  issue:
+                    type: string
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/docs/{id}/issues/{issueIdOrKey}:
+    delete:
+      summary: Unlink an issue from a document
+      operationId: unlinkDocIssue
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: issueIdOrKey
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Unlink confirmation
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  unlinked:
+                    type: boolean
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/events:
+    get:
+      summary: Poll workspace events after a sequence cursor
+      operationId: listEvents
+      parameters:
+        - name: since
+          in: query
+          description: Return events with `seq > since`
+          schema:
+            type: integer
+            format: int64
+            default: 0
+        - name: project
+          in: query
+          schema:
+            type: string
+        - name: event
+          in: query
+          description: Filter by single eventType (e.g. issue.created)
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 100
+      responses:
+        "200":
+          description: Events ordered ascending by seq
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/WorkspaceEvent"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+
+  parameters:
+    ProjectKeyOrID:
+      name: key
+      in: path
+      required: true
+      schema:
+        type: string
+      description: Project key (e.g. LP) or UUID
+    IssueIDOrKey:
+      name: idOrKey
+      in: path
+      required: true
+      schema:
+        type: string
+      description: Issue key (e.g. LP-1) or UUID
+
+  responses:
+    BadRequest:
+      description: Invalid input or JSON payload
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: Missing or invalid Bearer token
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ForbiddenHost:
+      description: Disallowed Host header
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Conflict:
+      description: Conflict or idempotency key reused across projects
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    UnsupportedMediaType:
+      description: Missing Content-Type application/json
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+
+    HealthResponse:
+      type: object
+      required: [status, version, schemaVersion, sqliteVersion, journalMode]
+      properties:
+        status:
+          type: string
+          example: ok
+        version:
+          type: string
+        schemaVersion:
+          type: string
+        sqliteVersion:
+          type: string
+        journalMode:
+          type: string
+
+    ColumnCategory:
+      type: string
+      enum: [backlog, todo, in_progress, done, canceled]
+
+    IssuePriorityInt:
+      type: integer
+      enum: [0, 1, 2, 3, 4]
+      description: 0=none, 1=low, 2=medium, 3=high, 4=urgent
+
+    CycleStatus:
+      type: string
+      enum: [planned, active, completed]
+
+    InitiativeStatus:
+      type: string
+      enum: [planned, active, completed, canceled]
+
+    CustomFieldType:
+      type: string
+      enum: [text, number, date, select]
+
+    Project:
+      type: object
+      properties:
+        id:
+          type: string
+        key:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        nextIssueNumber:
+          type: integer
+        isArchived:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    ProjectColumn:
+      type: object
+      properties:
+        id:
+          type: string
+        projectID:
+          type: string
+        name:
+          type: string
+        category:
+          $ref: "#/components/schemas/ColumnCategory"
+        position:
+          type: number
+        colorToken:
+          type: string
+
+    Issue:
+      type: object
+      description: Note that the human-readable key (`<projectKey>-<number>`) is not encoded directly.
+      properties:
+        id:
+          type: string
+        projectID:
+          type: string
+        projectKey:
+          type: string
+        number:
+          type: integer
+        columnID:
+          type: string
+        issueTypeID:
+          type: ["string", "null"]
+        parentID:
+          type: ["string", "null"]
+        title:
+          type: string
+        bodyMarkdown:
+          type: string
+        priority:
+          $ref: "#/components/schemas/IssuePriorityInt"
+        startDate:
+          type: ["string", "null"]
+          format: date-time
+        dueDate:
+          type: ["string", "null"]
+          format: date-time
+        cycleID:
+          type: ["string", "null"]
+        initiativeID:
+          type: ["string", "null"]
+        position:
+          type: number
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        archivedAt:
+          type: ["string", "null"]
+          format: date-time
+
+    CreateIssueResult:
+      type: object
+      required: [issue, deduplicated]
+      properties:
+        issue:
+          $ref: "#/components/schemas/Issue"
+        deduplicated:
+          type: boolean
+
+    Label:
+      type: object
+      properties:
+        id:
+          type: string
+        projectID:
+          type: string
+        name:
+          type: string
+        colorToken:
+          type: string
+
+    IssueChecklistItem:
+      type: object
+      properties:
+        id:
+          type: string
+        issueID:
+          type: string
+        title:
+          type: string
+        isDone:
+          type: boolean
+        position:
+          type: number
+
+    IssueLink:
+      type: object
+      properties:
+        id:
+          type: string
+        sourceIssueID:
+          type: string
+        targetIssueID:
+          type: string
+        kind:
+          type: string
+          enum: [blocks, relates, duplicates]
+
+    IssueAttachment:
+      type: object
+      properties:
+        id:
+          type: string
+        issueID:
+          type: string
+        sha256:
+          type: string
+        originalName:
+          type: string
+        mimeType:
+          type: string
+        byteSize:
+          type: integer
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+
+    IssueActivity:
+      type: object
+      properties:
+        id:
+          type: string
+        issueID:
+          type: string
+        kind:
+          type: string
+          enum: [comment, created, status_changed, updated]
+        bodyMarkdown:
+          type: string
+        metadataJSON:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    IssueCustomFieldValue:
+      type: object
+      properties:
+        issueID:
+          type: string
+        customFieldID:
+          type: string
+        valueText:
+          type: string
+
+    IssueDetail:
+      type: object
+      properties:
+        issue:
+          $ref: "#/components/schemas/Issue"
+        labels:
+          type: array
+          items:
+            $ref: "#/components/schemas/Label"
+        checklistItems:
+          type: array
+          items:
+            $ref: "#/components/schemas/IssueChecklistItem"
+        links:
+          type: array
+          items:
+            $ref: "#/components/schemas/IssueLink"
+        attachments:
+          type: array
+          items:
+            $ref: "#/components/schemas/IssueAttachment"
+        activities:
+          type: array
+          items:
+            $ref: "#/components/schemas/IssueActivity"
+        subtasks:
+          type: array
+          items:
+            $ref: "#/components/schemas/Issue"
+        customFieldValues:
+          type: array
+          items:
+            $ref: "#/components/schemas/IssueCustomFieldValue"
+
+    Cycle:
+      type: object
+      properties:
+        id:
+          type: string
+        projectID:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        startDate:
+          type: string
+          format: date-time
+        endDate:
+          type: string
+          format: date-time
+        status:
+          $ref: "#/components/schemas/CycleStatus"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CycleRolloverResult:
+      type: object
+      properties:
+        fromCycleID:
+          type: string
+        toCycleID:
+          type: string
+        movedIssueCount:
+          type: integer
+
+    Initiative:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        status:
+          $ref: "#/components/schemas/InitiativeStatus"
+        targetDate:
+          type: ["string", "null"]
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CustomField:
+      type: object
+      properties:
+        id:
+          type: string
+        projectID:
+          type: string
+        name:
+          type: string
+        fieldType:
+          $ref: "#/components/schemas/CustomFieldType"
+        options:
+          type: array
+          items:
+            type: string
+        position:
+          type: number
+
+    Document:
+      type: object
+      properties:
+        id:
+          type: string
+        projectID:
+          type: string
+        parentID:
+          type: ["string", "null"]
+        title:
+          type: string
+        bodyMarkdown:
+          type: string
+        position:
+          type: number
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    DocumentRevision:
+      type: object
+      properties:
+        id:
+          type: string
+        documentID:
+          type: string
+        revisionNumber:
+          type: integer
+        title:
+          type: string
+        bodyMarkdown:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+
+    DocumentDetail:
+      type: object
+      properties:
+        document:
+          $ref: "#/components/schemas/Document"
+        revisions:
+          type: array
+          items:
+            $ref: "#/components/schemas/DocumentRevision"
+        linkedIssues:
+          type: array
+          items:
+            $ref: "#/components/schemas/Issue"
+
+    WorkspaceEvent:
+      type: object
+      required: [seq, eventType, entityType, entityID, payloadJSON, createdAt]
+      properties:
+        seq:
+          type: integer
+          format: int64
+        eventType:
+          type: string
+          example: issue.created
+        entityType:
+          type: string
+          example: issue
+        entityID:
+          type: string
+        projectID:
+          type: ["string", "null"]
+        payloadJSON:
+          type: string
+          description: JSON-encoded string payload
+        createdAt:
+          type: string
+          format: date-time

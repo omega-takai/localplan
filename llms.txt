@@ -1,0 +1,63 @@
+# LocalPlan
+
+> Local-first macOS 26+ SwiftUI project management app sharing a SQLite WAL database with the headless `localplan` CLI (`serve` HTTP API on `127.0.0.1`, stdio `mcp` server, and JSON Lines `watch` stream). `LocalPlan.app` has no network entitlements.
+
+## Integration Essentials
+
+- **Shared data directory**: Pass `--data-dir <path>` or set `LOCALPLAN_DATA_DIR=<path>`. Both `LocalPlan.app` and `localplan` operate on `<DATA_DIR>/localplan.sqlite` (WAL, `busy_timeout = 5000`, FTS5 trigram).
+- **Local HTTP API (`localplan serve`)**:
+  - Binds strictly to `http://127.0.0.1:<port>` (default `47821`).
+  - Required headers on every request:
+    - `Authorization: Bearer <token>` (auto-generated in `<DATA_DIR>/serve.token`, mode `0600`, or overridden via `LOCALPLAN_API_TOKEN`)
+    - `Host: 127.0.0.1:<port>` or `localhost:<port>` (`403` otherwise)
+  - Required on `POST` / `PATCH`: `Content-Type: application/json` (`415` otherwise).
+  - Body limit: 1 MB (`413`). No CORS headers.
+- **Fetch / Sync patterns**:
+  - **Inbound (external service -> LocalPlan)**: Send `Idempotency-Key: <source>:<external-id>` on `POST /v1/issues` (or `--idempotency-key` in CLI / `idempotency_key` in MCP). Returns `201` (`deduplicated: false`) on first create and `200` (`deduplicated: true`) on retry with the existing issue.
+  - **Outbound (LocalPlan -> external service)**: Consume `localplan watch --since <seq>` (compact JSON Lines on stdout) or poll `GET /v1/events?since=<seq>&project=<KEY>`, persisting the highest processed `seq` cursor.
+- **JSON conventions**:
+  - `Issue.priority` encodes as integer `0..4` (`0`=none, `1`=low, `2`=medium, `3`=high, `4`=urgent). Inputs accept either label strings (`"none"`, `"low"`, `"medium"`, `"high"`, `"urgent"`) or `"0".."4"`.
+  - `Issue` JSON contains `projectKey` and `number` (the display key `<projectKey>-<number>` is computed, not serialized). Endpoints accept either UUID `id` or `<KEY>-<NUMBER>` as `idOrKey`.
+  - Dates serialize as ISO-8601 UTC strings. Inputs accept ISO-8601 or `YYYY-MM-DD`.
+  - Full-text search (`q` / `--query` / `query`) uses FTS5 trigram for `>= 3` characters and `LIKE` fallback for `<= 2` characters.
+  - Error JSON: `{"error":{"code":"...","message":"..."}}`.
+  - CLI exit codes: `0` success, `2` invalid input/arguments, `3` not found, `4` conflict/idempotency conflict, `5` DB/internal error.
+
+## Specs & Docs
+
+- [API Reference](docs/api-reference.md): Unified reference for HTTP REST API, JSON CLI, stdio MCP, `watch` stream, and sync patterns (Japanese).
+- [OpenAPI 3.1 Spec](docs/openapi.yaml): Machine-readable schema for all 24 HTTP endpoints served by `localplan serve`.
+- [README](README.md): Requirements, installation (Releases and source build), and quick-start usage.
+- [Architecture](docs/architecture.md): Module layout, SQLite schema, ER diagram, FTS5, and Darwin notification sync.
+- [Security and Privacy](docs/security-and-privacy.md): App Sandbox entitlements, loopback HTTP hardening, and verification steps.
+- [Requirements](docs/requirements.md): Functional/non-functional scope and non-goals.
+
+## Quick Index
+
+### HTTP Endpoints (24 routes)
+- `GET /v1/health`
+- `GET /v1/projects`, `POST /v1/projects`, `GET /v1/projects/{key}/columns`
+- `GET /v1/projects/{key}/cycles`, `POST /v1/projects/{key}/cycles`, `POST /v1/cycles/{id}/rollover`
+- `GET /v1/initiatives`, `POST /v1/initiatives`
+- `GET /v1/projects/{key}/custom-fields`, `POST /v1/projects/{key}/custom-fields`
+- `GET /v1/issues`, `POST /v1/issues`, `GET /v1/issues/{idOrKey}`, `PATCH /v1/issues/{idOrKey}`, `POST /v1/issues/{idOrKey}/comments`
+- `GET /v1/projects/{key}/docs`, `POST /v1/projects/{key}/docs`, `GET /v1/docs/{id}`, `PATCH /v1/docs/{id}`, `DELETE /v1/docs/{id}`
+- `POST /v1/docs/{id}/issues`, `DELETE /v1/docs/{id}/issues/{issueIdOrKey}`
+- `GET /v1/events`
+
+### CLI Command Groups (`localplan`)
+- `status`, `project`, `column`, `issue`, `cycle`, `initiative`, `doc`, `event`, `export`, `import`, `watch`, `mcp`, `serve`
+
+### MCP Tools (16 tools, `localplan mcp`, protocol `2024-11-05`)
+- Projects/Columns: `list_projects`, `list_columns`
+- Issues: `search_issues`, `get_issue`, `create_issue`, `update_issue`, `move_issue`, `add_issue_comment`
+- Planning: `list_cycles`, `create_cycle`, `rollover_cycle`, `list_initiatives`
+- Docs: `list_docs`, `get_doc`, `create_doc`, `update_doc`
+
+### Event Types (`workspace_event`)
+- `project.created`
+- `issue.created`, `issue.updated`, `issue.moved`, `issue.deleted`
+- `comment.created`
+- `cycle.created`, `cycle.rollover`
+- `document.created`, `document.updated`, `document.deleted`
+- `note_board.created`, `note_board.updated`, `note_board.deleted`

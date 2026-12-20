@@ -140,6 +140,9 @@ localplan watch --project LP
 
 ## ドキュメント
 
+- [llms.txt](llms.txt)
+- [docs/api-reference.md](docs/api-reference.md)
+- [docs/openapi.yaml](docs/openapi.yaml)
 - [docs/requirements.md](docs/requirements.md)
 - [docs/architecture.md](docs/architecture.md)
 - [docs/security-and-privacy.md](docs/security-and-privacy.md)
