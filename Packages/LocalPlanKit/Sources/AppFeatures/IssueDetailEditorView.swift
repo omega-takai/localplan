@@ -13,8 +13,11 @@ struct IssueDetailEditorView: View {
     @State private var draftTitle = ""
     @State private var draftBody = ""
     @State private var isPreviewingMarkdown = false
+    @State private var hasStartDate = false
+    @State private var draftStartDate = Date()
     @State private var hasDueDate = false
     @State private var draftDueDate = Date()
+    @State private var customFieldDrafts: [String: String] = [:]
 
     @State private var newLabelName = ""
     @State private var newChecklistTitle = ""
@@ -32,6 +35,10 @@ struct IssueDetailEditorView: View {
                 headerSection
                 Divider()
                 metadataSection
+                if !store.customFields.isEmpty {
+                    Divider()
+                    customFieldsSection
+                }
                 Divider()
                 markdownSection
                 Divider()
@@ -49,13 +56,16 @@ struct IssueDetailEditorView: View {
             }
             .padding(16)
         }
-        .onAppear { syncDrafts(from: issue) }
-        .onChange(of: issue.id) { _, _ in syncDrafts(from: issue) }
+        .onAppear { syncDrafts(from: detail) }
+        .onChange(of: issue.id) { _, _ in syncDrafts(from: detail) }
         .onChange(of: issue.updatedAt) { _, _ in
             if draftTitle != issue.title { draftTitle = issue.title }
             if draftBody != issue.bodyMarkdown { draftBody = issue.bodyMarkdown }
+            hasStartDate = issue.startDate != nil
+            if let start = issue.startDate { draftStartDate = start }
             hasDueDate = issue.dueDate != nil
             if let due = issue.dueDate { draftDueDate = due }
+            syncCustomFieldDrafts(from: detail)
         }
         .fileImporter(
             isPresented: $isFileImporterPresented,
@@ -164,6 +174,41 @@ struct IssueDetailEditorView: View {
             }
 
             GridRow {
+                Text("開始日")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle("開始日を設定", isOn: Binding(
+                        get: { hasStartDate },
+                        set: { enabled in
+                            hasStartDate = enabled
+                            if enabled {
+                                store.send(.updateIssue(idOrKey: issue.id, input: UpdateIssueInput(startDate: draftStartDate)))
+                            } else {
+                                store.send(.updateIssue(idOrKey: issue.id, input: UpdateIssueInput(clearStartDate: true)))
+                            }
+                        }
+                    ))
+                    .toggleStyle(.checkbox)
+
+                    if hasStartDate {
+                        DatePicker(
+                            "開始日",
+                            selection: Binding(
+                                get: { draftStartDate },
+                                set: { newDate in
+                                    draftStartDate = newDate
+                                    store.send(.updateIssue(idOrKey: issue.id, input: UpdateIssueInput(startDate: newDate)))
+                                }
+                            ),
+                            displayedComponents: .date
+                        )
+                        .labelsHidden()
+                    }
+                }
+            }
+
+            GridRow {
                 Text("期日")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -196,6 +241,120 @@ struct IssueDetailEditorView: View {
                         .labelsHidden()
                     }
                 }
+            }
+
+            GridRow {
+                Text("Cycle")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Picker("Cycle", selection: Binding(
+                    get: { issue.cycleID },
+                    set: { newID in
+                        if let newID {
+                            store.send(.updateIssue(idOrKey: issue.id, input: UpdateIssueInput(cycleID: newID)))
+                        } else {
+                            store.send(.updateIssue(idOrKey: issue.id, input: UpdateIssueInput(clearCycle: true)))
+                        }
+                    }
+                )) {
+                    Text("なし").tag(Optional<String>.none)
+                    ForEach(store.cycles) { cycle in
+                        Text(cycle.name).tag(Optional(cycle.id))
+                    }
+                }
+                .labelsHidden()
+            }
+
+            GridRow {
+                Text("Initiative")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Picker("Initiative", selection: Binding(
+                    get: { issue.initiativeID },
+                    set: { newID in
+                        if let newID {
+                            store.send(.updateIssue(idOrKey: issue.id, input: UpdateIssueInput(initiativeID: newID)))
+                        } else {
+                            store.send(.updateIssue(idOrKey: issue.id, input: UpdateIssueInput(clearInitiative: true)))
+                        }
+                    }
+                )) {
+                    Text("なし").tag(Optional<String>.none)
+                    ForEach(store.initiatives) { initiative in
+                        Text(initiative.name).tag(Optional(initiative.id))
+                    }
+                }
+                .labelsHidden()
+            }
+        }
+    }
+
+    private var customFieldsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("カスタムフィールド")
+                .font(.headline)
+
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+                ForEach(store.customFields) { field in
+                    GridRow {
+                        Text(field.name)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        customFieldEditor(for: field)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func customFieldEditor(for field: CustomField) -> some View {
+        let binding = Binding<String>(
+            get: { customFieldDrafts[field.id] ?? "" },
+            set: { customFieldDrafts[field.id] = $0 }
+        )
+
+        switch field.fieldType {
+        case .select:
+            Picker(field.name, selection: Binding(
+                get: { customFieldDrafts[field.id] ?? "" },
+                set: { newVal in
+                    customFieldDrafts[field.id] = newVal
+                    store.send(.setCustomFieldValue(
+                        issueIDOrKey: issue.id,
+                        customFieldID: field.id,
+                        valueText: newVal
+                    ))
+                }
+            )) {
+                Text("未設定").tag("")
+                ForEach(field.options, id: \.self) { option in
+                    Text(option).tag(option)
+                }
+            }
+            .labelsHidden()
+        case .text, .number, .date:
+            HStack(spacing: 6) {
+                TextField(
+                    field.fieldType == .date ? "YYYY-MM-DD" : (field.fieldType == .number ? "数値" : "値"),
+                    text: binding
+                )
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    store.send(.setCustomFieldValue(
+                        issueIDOrKey: issue.id,
+                        customFieldID: field.id,
+                        valueText: customFieldDrafts[field.id] ?? ""
+                    ))
+                }
+                Button("保存") {
+                    store.send(.setCustomFieldValue(
+                        issueIDOrKey: issue.id,
+                        customFieldID: field.id,
+                        valueText: customFieldDrafts[field.id] ?? ""
+                    ))
+                }
+                .controlSize(.small)
             }
         }
     }
@@ -539,11 +698,23 @@ struct IssueDetailEditorView: View {
 
     // MARK: - Helpers
 
-    private func syncDrafts(from issue: CoreDomain.Issue) {
+    private func syncDrafts(from detail: IssueDetail) {
+        let issue = detail.issue
         draftTitle = issue.title
         draftBody = issue.bodyMarkdown
+        hasStartDate = issue.startDate != nil
+        draftStartDate = issue.startDate ?? Date()
         hasDueDate = issue.dueDate != nil
         draftDueDate = issue.dueDate ?? Date()
+        syncCustomFieldDrafts(from: detail)
+    }
+
+    private func syncCustomFieldDrafts(from detail: IssueDetail) {
+        var map: [String: String] = [:]
+        for value in detail.customFieldValues {
+            map[value.customFieldID] = value.valueText
+        }
+        customFieldDrafts = map
     }
 
     private func commitTitle() {

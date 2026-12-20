@@ -6,6 +6,12 @@ public struct RootView: View {
     @Environment(AppStore.self) private var store
     private let onSelectDataDirectory: () -> Void
 
+    @State private var isCreateCyclePresented = false
+    @State private var isRolloverCyclePresented = false
+    @State private var isCreateInitiativePresented = false
+    @State private var isManageCustomFieldsPresented = false
+    @State private var isSaveViewPresented = false
+
     public init(onSelectDataDirectory: @escaping () -> Void) {
         self.onSelectDataDirectory = onSelectDataDirectory
     }
@@ -36,6 +42,26 @@ public struct RootView: View {
         }
         .sheet(isPresented: $bindableStore.isCreateProjectPresented) {
             CreateProjectSheet()
+                .environment(store)
+        }
+        .sheet(isPresented: $isCreateCyclePresented) {
+            CreateCycleSheet()
+                .environment(store)
+        }
+        .sheet(isPresented: $isRolloverCyclePresented) {
+            RolloverCycleSheet()
+                .environment(store)
+        }
+        .sheet(isPresented: $isCreateInitiativePresented) {
+            CreateInitiativeSheet()
+                .environment(store)
+        }
+        .sheet(isPresented: $isManageCustomFieldsPresented) {
+            ManageCustomFieldsSheet()
+                .environment(store)
+        }
+        .sheet(isPresented: $isSaveViewPresented) {
+            SaveViewSheet()
                 .environment(store)
         }
     }
@@ -81,6 +107,159 @@ public struct RootView: View {
                 }
             }
 
+            if store.selectedProject != nil {
+                Section {
+                    if store.savedViews.isEmpty {
+                        Text("保存ビューなし")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(store.savedViews) { view in
+                            HStack(spacing: 6) {
+                                Button {
+                                    store.send(.applySavedView(view))
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "bookmark")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Text(view.name)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Text(view.viewMode.title)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    store.send(.deleteSavedView(view.id))
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text("Saved Views")
+                        Spacer()
+                        Button {
+                            isSaveViewPresented = true
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("現在のビューを保存")
+                    }
+                }
+
+                Section {
+                    if store.cycles.isEmpty {
+                        Text("Cycle なし")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(store.cycles) { cycle in
+                            let isFiltered = store.cycleFilter == cycle.id
+                            Button {
+                                store.send(.setCycleFilter(isFiltered ? nil : cycle.id))
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: isFiltered ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.triangle.2.circlepath.circle")
+                                        .font(.caption)
+                                        .foregroundStyle(isFiltered ? Color.accentColor : .secondary)
+                                    Text(cycle.name)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(cycle.status.rawValue)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .fontWeight(isFiltered ? .semibold : .regular)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } header: {
+                    HStack(spacing: 6) {
+                        Text("Cycles")
+                        Spacer()
+                        if store.cycles.count >= 2 {
+                            Button {
+                                isRolloverCyclePresented = true
+                            } label: {
+                                Image(systemName: "arrow.right.arrow.left")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Cycle 繰越")
+                        }
+                        Button {
+                            isCreateCyclePresented = true
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("新規 Cycle を作成")
+                    }
+                }
+            }
+
+            if store.dataDirectoryURL != nil {
+                Section {
+                    if store.initiatives.isEmpty {
+                        Text("Initiative なし")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(store.initiatives) { initiative in
+                            let isFiltered = store.initiativeFilter == initiative.id
+                            HStack(spacing: 6) {
+                                Button {
+                                    store.send(.setInitiativeFilter(isFiltered ? nil : initiative.id))
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: isFiltered ? "flag.fill" : "flag")
+                                            .font(.caption)
+                                            .foregroundStyle(isFiltered ? Color.accentColor : .secondary)
+                                        Text(initiative.name)
+                                            .lineLimit(1)
+                                        Spacer()
+                                    }
+                                    .fontWeight(isFiltered ? .semibold : .regular)
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    store.send(.deleteInitiative(initiative.id))
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                } header: {
+                    HStack {
+                        Text("Initiatives")
+                        Spacer()
+                        Button {
+                            isCreateInitiativePresented = true
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("新規 Initiative を作成")
+                    }
+                }
+            }
+
             if let status = store.databaseStatus {
                 Section("ローカル DB") {
                     VStack(alignment: .leading, spacing: 4) {
@@ -118,6 +297,24 @@ public struct RootView: View {
                 .background(.orange.opacity(0.12))
             }
 
+            if let statusMessage = store.statusMessage {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text(statusMessage)
+                        .font(.callout)
+                        .lineLimit(2)
+                    Spacer()
+                    Button("閉じる") {
+                        store.send(.dismissStatusMessage)
+                    }
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.green.opacity(0.12))
+            }
+
             if store.dataDirectoryURL == nil {
                 ContentUnavailableView {
                     SwiftUI.Label("共有データディレクトリ未設定", systemImage: "externaldrive")
@@ -151,12 +348,10 @@ public struct RootView: View {
                     KanbanBoardView()
                 case .table:
                     IssueTableView()
-                case .timeline, .calendar:
-                    ContentUnavailableView(
-                        "\(store.viewMode.title) ビュー準備中",
-                        systemImage: store.viewMode == .timeline ? "calendar.day.timeline.left" : "calendar"
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .timeline:
+                    TimelineView()
+                case .calendar:
+                    CalendarBoardView()
                 }
             }
         }
@@ -215,12 +410,22 @@ public struct RootView: View {
             ))
             .toggleStyle(.checkbox)
 
-            if !store.searchQuery.isEmpty || store.priorityFilter != nil || store.labelFilter != nil || store.includeArchived {
+            if !store.searchQuery.isEmpty
+                || store.priorityFilter != nil
+                || store.labelFilter != nil
+                || store.cycleFilter != nil
+                || store.initiativeFilter != nil
+                || store.includeArchived {
                 Button("クリア") {
                     store.send(.clearFilters)
                 }
                 .controlSize(.small)
             }
+
+            Button("ビュー保存") {
+                isSaveViewPresented = true
+            }
+            .controlSize(.small)
 
             Spacer()
 
@@ -245,7 +450,7 @@ public struct RootView: View {
                 }
             }
             .pickerStyle(.segmented)
-            .frame(width: 170)
+            .frame(width: 310)
             .disabled(store.selectedProject == nil)
         }
 
@@ -257,6 +462,49 @@ public struct RootView: View {
             }
             .disabled(store.selectedProject == nil)
             .help("クイック Issue 登録 (⌘K)")
+
+            Menu {
+                Button("カスタムフィールド管理…") {
+                    isManageCustomFieldsPresented = true
+                }
+                .disabled(store.selectedProject == nil)
+
+                Divider()
+
+                Button("JSON バックアップ出力…") {
+                    if let url = DirectoryPickerHelper.chooseDirectory(
+                        title: "JSON バックアップの出力先を選択",
+                        message: "全テーブルと添付ファイルのバックアップ先フォルダを選択してください。"
+                    ) {
+                        store.send(.exportJSON(url))
+                    }
+                }
+                .disabled(store.dataDirectoryURL == nil)
+
+                Button("JSON バックアップから復元…") {
+                    if let url = DirectoryPickerHelper.chooseDirectory(
+                        title: "JSON バックアップのフォルダを選択",
+                        message: "manifest.json を含むバックアップフォルダを選択してください。",
+                        canCreateDirectories: false
+                    ) {
+                        store.send(.importJSON(url))
+                    }
+                }
+                .disabled(store.dataDirectoryURL == nil)
+
+                Button("Markdown エクスポート…") {
+                    if let url = DirectoryPickerHelper.chooseDirectory(
+                        title: "Markdown 出力先を選択",
+                        message: "Frontmatter 付き Markdown と添付ファイルの出力先を選択してください。"
+                    ) {
+                        store.send(.exportMarkdown(url))
+                    }
+                }
+                .disabled(store.dataDirectoryURL == nil)
+            } label: {
+                SwiftUI.Label("ツール", systemImage: "ellipsis.circle")
+            }
+            .help("カスタムフィールド・エクスポート／インポート")
 
             Button {
                 onSelectDataDirectory()

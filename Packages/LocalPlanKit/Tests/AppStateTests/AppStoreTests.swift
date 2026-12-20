@@ -63,6 +63,27 @@ private final class MockAttachmentManager: AttachmentManaging, @unchecked Sendab
     }
 }
 
+private final class MockWorkspaceExporter: WorkspaceExporting, @unchecked Sendable {
+    var exportedJSONURLs: [URL] = []
+    var importedJSONURLs: [URL] = []
+    var exportedMarkdownRequests: [(URL, String?)] = []
+
+    func exportJSON(to directoryURL: URL) throws -> ExportReport {
+        exportedJSONURLs.append(directoryURL)
+        return ExportReport(outputDirectory: directoryURL.path, projectCount: 1, issueCount: 2, attachmentCount: 1, fileCount: 3)
+    }
+
+    func importJSON(from directoryURL: URL) throws -> ImportReport {
+        importedJSONURLs.append(directoryURL)
+        return ImportReport(projectCount: 1, issueCount: 2, attachmentCount: 1)
+    }
+
+    func exportMarkdown(to directoryURL: URL, projectIDOrKey: String?) throws -> ExportReport {
+        exportedMarkdownRequests.append((directoryURL, projectIDOrKey))
+        return ExportReport(outputDirectory: directoryURL.path, projectCount: 1, issueCount: 2, attachmentCount: 1, fileCount: 2)
+    }
+}
+
 private final class InMemoryWorkspaceRepository: WorkspaceRepository, @unchecked Sendable {
     var projects: [Project] = []
     var columns: [ProjectColumn] = []
@@ -165,7 +186,10 @@ private final class InMemoryWorkspaceRepository: WorkspaceRepository, @unchecked
             title: input.title,
             bodyMarkdown: input.bodyMarkdown,
             priority: input.priority,
+            startDate: input.startDate,
             dueDate: input.dueDate,
+            cycleID: input.cycleID,
+            initiativeID: input.initiativeID,
             position: Double(num) * 1024,
             createdAt: now,
             updatedAt: now
@@ -182,6 +206,8 @@ private final class InMemoryWorkspaceRepository: WorkspaceRepository, @unchecked
         issues.filter { issue in
             if let proj = filter.projectKeyOrID, issue.projectID != proj && issue.projectKey != proj { return false }
             if let priority = filter.priority, issue.priority != priority { return false }
+            if let cycleID = filter.cycleID, issue.cycleID != cycleID { return false }
+            if let initiativeID = filter.initiativeID, issue.initiativeID != initiativeID { return false }
             if let q = filter.query, !q.isEmpty, !issue.title.localizedCaseInsensitiveContains(q) && !issue.bodyMarkdown.localizedCaseInsensitiveContains(q) { return false }
             if let labelFilter = filter.labelNameOrID {
                 let ids = issueLabels[issue.id] ?? []
@@ -205,7 +231,8 @@ private final class InMemoryWorkspaceRepository: WorkspaceRepository, @unchecked
             links: links.filter { $0.sourceIssueID == issue.id || $0.targetIssueID == issue.id },
             attachments: attachments.filter { $0.issueID == issue.id },
             activities: activities.filter { $0.issueID == issue.id },
-            subtasks: issues.filter { $0.parentID == issue.id }
+            subtasks: issues.filter { $0.parentID == issue.id },
+            customFieldValues: customFieldValues.filter { $0.issueID == issue.id }
         )
     }
 
@@ -222,6 +249,26 @@ private final class InMemoryWorkspaceRepository: WorkspaceRepository, @unchecked
             }
         }
         if let priority = input.priority { issues[idx].priority = priority }
+        if input.clearStartDate {
+            issues[idx].startDate = nil
+        } else if let startDate = input.startDate {
+            issues[idx].startDate = startDate
+        }
+        if input.clearDueDate {
+            issues[idx].dueDate = nil
+        } else if let dueDate = input.dueDate {
+            issues[idx].dueDate = dueDate
+        }
+        if input.clearCycle {
+            issues[idx].cycleID = nil
+        } else if let cycleID = input.cycleID {
+            issues[idx].cycleID = cycleID
+        }
+        if input.clearInitiative {
+            issues[idx].initiativeID = nil
+        } else if let initiativeID = input.initiativeID {
+            issues[idx].initiativeID = initiativeID
+        }
         if let pos = input.position { issues[idx].position = pos }
         if let archived = input.isArchived { issues[idx].archivedAt = archived ? Date() : nil }
         return issues[idx]
@@ -480,5 +527,101 @@ struct AppStoreTests {
 
         store.send(.dismissError)
         #expect(store.errorMessage == nil)
+    }
+
+    @Test("manages cycles, initiatives, custom fields, saved views, and export/import actions")
+    func phase2PlanningAndExportWorkflow() throws {
+        let repo = InMemoryWorkspaceRepository()
+        let exporter = MockWorkspaceExporter()
+
+        let store = AppStore { _ in
+            WorkspaceSession(
+                statusProvider: MockStatusProvider(result: .success(self.sampleStatus)),
+                repository: repo,
+                attachments: MockAttachmentManager(),
+                changeObserver: nil,
+                exporter: exporter
+            )
+        }
+
+        store.send(.configureDataDirectory(URL(fileURLWithPath: "/tmp/data", isDirectory: true)))
+        store.send(.createProject(CreateProjectInput(key: "LP", name: "LocalPlan")))
+
+        // Cycles: create, filter, rollover
+        let d0 = Date(timeIntervalSince1970: 1_796_083_200)
+        let d1 = d0.addingTimeInterval(86_400 * 14)
+        let d2 = d1.addingTimeInterval(86_400 * 14)
+        store.send(.createCycle(name: "S1", description: "", startDate: d0, endDate: d1, status: .active))
+        store.send(.createCycle(name: "S2", description: "", startDate: d1, endDate: d2, status: .planned))
+        #expect(store.cycles.count == 2)
+        let c1ID = store.cycles[0].id
+        let c2ID = store.cycles[1].id
+
+        store.send(.createIssue(CreateIssueInput(projectKeyOrID: "LP", title: "Cycle Issue", cycleID: c1ID)))
+        let issueID = try #require(store.selectedIssueID)
+        store.send(.createIssue(CreateIssueInput(projectKeyOrID: "LP", title: "Backlog Issue")))
+        #expect(store.issues.count == 2)
+
+        store.send(.setCycleFilter(c1ID))
+        #expect(store.issues.count == 1)
+        #expect(store.issues.first?.id == issueID)
+
+        store.send(.rolloverCycle(fromCycleID: c1ID, toCycleID: c2ID))
+        #expect(store.statusMessage?.contains("1") == true)
+        #expect(store.issues.isEmpty) // c1ID filter no longer matches moved issue
+        store.send(.setCycleFilter(c2ID))
+        #expect(store.issues.count == 1)
+        store.send(.dismissStatusMessage)
+        #expect(store.statusMessage == nil)
+
+        // Initiatives: create, filter, delete
+        store.send(.setCycleFilter(nil))
+        store.send(.createInitiative(name: "Q1 Launch", description: "Launch", status: .active, targetDate: d2))
+        let initID = try #require(store.initiatives.first?.id)
+        store.send(.updateIssue(idOrKey: issueID, input: UpdateIssueInput(initiativeID: initID)))
+        store.send(.setInitiativeFilter(initID))
+        #expect(store.issues.count == 1)
+        store.send(.deleteInitiative(initID))
+        #expect(store.initiatives.isEmpty)
+        #expect(store.initiativeFilter == nil)
+
+        // Custom fields: create, set value, delete
+        store.send(.createCustomField(name: "Estimate", fieldType: .select, options: ["S", "M", "L"]))
+        let fieldID = try #require(store.customFields.first?.id)
+        store.send(.selectIssue(issueID))
+        store.send(.setCustomFieldValue(issueIDOrKey: issueID, customFieldID: fieldID, valueText: "M"))
+        #expect(store.selectedIssueDetail?.customFieldValues.first?.valueText == "M")
+        store.send(.deleteCustomField(fieldID))
+        #expect(store.customFields.isEmpty)
+
+        // Saved views: save, apply, delete
+        store.send(.setViewMode(.timeline))
+        store.send(.setPriorityFilter(.high))
+        store.send(.saveCurrentView(name: "High Timeline"))
+        let saved = try #require(store.savedViews.first)
+        store.send(.clearFilters)
+        store.send(.setViewMode(.kanban))
+        store.send(.applySavedView(saved))
+        #expect(store.viewMode == .timeline)
+        #expect(store.priorityFilter == .high)
+        store.send(.deleteSavedView(saved.id))
+        #expect(store.savedViews.isEmpty)
+
+        // Export / Import
+        let exportURL = URL(fileURLWithPath: "/tmp/exp", isDirectory: true)
+        let importURL = URL(fileURLWithPath: "/tmp/imp", isDirectory: true)
+        let mdURL = URL(fileURLWithPath: "/tmp/md", isDirectory: true)
+        store.send(.exportJSON(exportURL))
+        #expect(exporter.exportedJSONURLs == [exportURL])
+        #expect(store.statusMessage?.contains("JSON バックアップ完了") == true)
+
+        store.send(.importJSON(importURL))
+        #expect(exporter.importedJSONURLs == [importURL])
+        #expect(store.statusMessage?.contains("JSON 復元完了") == true)
+
+        store.send(.exportMarkdown(mdURL))
+        #expect(exporter.exportedMarkdownRequests.first?.0 == mdURL)
+        #expect(exporter.exportedMarkdownRequests.first?.1 == "LP")
+        #expect(store.statusMessage?.contains("Markdown 出力完了") == true)
     }
 }

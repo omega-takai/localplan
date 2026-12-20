@@ -30,17 +30,20 @@ public struct WorkspaceSession: Sendable {
     public let repository: any WorkspaceRepository
     public let attachments: any AttachmentManaging
     public let changeObserver: (any DatabaseChangeObserving)?
+    public let exporter: (any WorkspaceExporting)?
 
     public init(
         statusProvider: any DatabaseStatusProviding,
         repository: any WorkspaceRepository,
         attachments: any AttachmentManaging,
-        changeObserver: (any DatabaseChangeObserving)? = nil
+        changeObserver: (any DatabaseChangeObserving)? = nil,
+        exporter: (any WorkspaceExporting)? = nil
     ) {
         self.statusProvider = statusProvider
         self.repository = repository
         self.attachments = attachments
         self.changeObserver = changeObserver
+        self.exporter = exporter
     }
 }
 
@@ -67,6 +70,7 @@ public enum AppAction: Sendable, Equatable {
     case refreshWorkspace
     case externalDatabaseDidChange
     case dismissError
+    case dismissStatusMessage
 
     // Projects
     case selectProject(String?)
@@ -78,8 +82,27 @@ public enum AppAction: Sendable, Equatable {
     case setSearchQuery(String)
     case setPriorityFilter(IssuePriority?)
     case setLabelFilter(String?)
+    case setCycleFilter(String?)
+    case setInitiativeFilter(String?)
     case setIncludeArchived(Bool)
     case clearFilters
+
+    // Planning (Cycles, Initiatives, Custom Fields, Saved Views)
+    case createCycle(name: String, description: String, startDate: Date, endDate: Date, status: CycleStatus)
+    case rolloverCycle(fromCycleID: String, toCycleID: String)
+    case createInitiative(name: String, description: String, status: InitiativeStatus, targetDate: Date?)
+    case deleteInitiative(String)
+    case createCustomField(name: String, fieldType: CustomFieldType, options: [String])
+    case deleteCustomField(String)
+    case setCustomFieldValue(issueIDOrKey: String, customFieldID: String, valueText: String)
+    case saveCurrentView(name: String)
+    case applySavedView(SavedView)
+    case deleteSavedView(String)
+
+    // Export / Import
+    case exportJSON(URL)
+    case importJSON(URL)
+    case exportMarkdown(URL)
 
     // Issues
     case selectIssue(String?)

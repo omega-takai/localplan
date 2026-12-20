@@ -10,6 +10,7 @@ public final class AppStore {
     public private(set) var dataDirectoryURL: URL?
     public private(set) var databaseStatus: DatabaseStatus?
     public private(set) var errorMessage: String?
+    public private(set) var statusMessage: String?
     public private(set) var lastGCReport: AttachmentGCReport?
 
     // Workspace data
@@ -18,6 +19,10 @@ public final class AppStore {
     public private(set) var columns: [ProjectColumn] = []
     public private(set) var issueTypes: [IssueType] = []
     public private(set) var labels: [Label] = []
+    public private(set) var cycles: [Cycle] = []
+    public private(set) var initiatives: [Initiative] = []
+    public private(set) var customFields: [CustomField] = []
+    public private(set) var savedViews: [SavedView] = []
     public private(set) var issues: [Issue] = []
 
     // Selection & detail
@@ -29,6 +34,8 @@ public final class AppStore {
     public var searchQuery: String = ""
     public var priorityFilter: IssuePriority?
     public var labelFilter: String?
+    public var cycleFilter: String?
+    public var initiativeFilter: String?
     public var includeArchived: Bool = false
 
     // UI state
@@ -82,11 +89,14 @@ public final class AppStore {
             refreshWorkspace()
         case .dismissError:
             errorMessage = nil
+        case .dismissStatusMessage:
+            statusMessage = nil
 
         case .selectProject(let projectID):
             selectedProjectID = projectID
             selectedIssueID = nil
             selectedIssueDetail = nil
+            cycleFilter = nil
             reloadSelectedProjectData()
         case .createProject(let input):
             performWrite { repo in
@@ -117,6 +127,12 @@ public final class AppStore {
         case .setLabelFilter(let label):
             labelFilter = label
             reloadIssues()
+        case .setCycleFilter(let cycleID):
+            cycleFilter = cycleID
+            reloadIssues()
+        case .setInitiativeFilter(let initiativeID):
+            initiativeFilter = initiativeID
+            reloadIssues()
         case .setIncludeArchived(let include):
             includeArchived = include
             reloadIssues()
@@ -124,8 +140,113 @@ public final class AppStore {
             searchQuery = ""
             priorityFilter = nil
             labelFilter = nil
+            cycleFilter = nil
+            initiativeFilter = nil
             includeArchived = false
             reloadIssues()
+
+        case .createCycle(let name, let description, let startDate, let endDate, let status):
+            guard let projectID = selectedProjectID else {
+                errorMessage = "プロジェクトが選択されていません。"
+                return
+            }
+            performWrite { repo in
+                _ = try repo.createCycle(
+                    projectIDOrKey: projectID,
+                    name: name,
+                    description: description,
+                    startDate: startDate,
+                    endDate: endDate,
+                    status: status
+                )
+            }
+        case .rolloverCycle(let fromCycleID, let toCycleID):
+            performWrite { repo in
+                let result = try repo.rolloverCycle(fromCycleID: fromCycleID, toCycleID: toCycleID)
+                self.statusMessage = "\(result.movedIssueCount) 件の未完了 Issue を移動しました。"
+            }
+        case .createInitiative(let name, let description, let status, let targetDate):
+            performWrite { repo in
+                _ = try repo.createInitiative(
+                    name: name,
+                    description: description,
+                    status: status,
+                    targetDate: targetDate
+                )
+            }
+        case .deleteInitiative(let id):
+            performWrite { repo in
+                try repo.deleteInitiative(id: id)
+                if self.initiativeFilter == id {
+                    self.initiativeFilter = nil
+                }
+            }
+        case .createCustomField(let name, let fieldType, let options):
+            guard let projectID = selectedProjectID else {
+                errorMessage = "プロジェクトが選択されていません。"
+                return
+            }
+            performWrite { repo in
+                _ = try repo.createCustomField(
+                    projectIDOrKey: projectID,
+                    name: name,
+                    fieldType: fieldType,
+                    options: options
+                )
+            }
+        case .deleteCustomField(let id):
+            performWrite { repo in
+                try repo.deleteCustomField(id: id)
+            }
+        case .setCustomFieldValue(let issueIDOrKey, let customFieldID, let valueText):
+            performWrite { repo in
+                _ = try repo.setCustomFieldValue(
+                    issueIDOrKey: issueIDOrKey,
+                    customFieldID: customFieldID,
+                    valueText: valueText
+                )
+            }
+        case .saveCurrentView(let name):
+            guard let projectID = selectedProjectID else {
+                errorMessage = "プロジェクトが選択されていません。"
+                return
+            }
+            let currentFilter = currentIssueFilter(forProjectID: projectID)
+            let currentMode = viewMode
+            performWrite { repo in
+                _ = try repo.saveView(
+                    projectIDOrKey: projectID,
+                    name: name,
+                    viewMode: currentMode,
+                    filter: currentFilter
+                )
+                self.statusMessage = "ビュー「\(name)」を保存しました。"
+            }
+        case .applySavedView(let view):
+            if selectedProjectID != view.projectID {
+                selectedProjectID = view.projectID
+                selectedIssueID = nil
+                selectedIssueDetail = nil
+            }
+            viewMode = view.viewMode
+            searchQuery = view.filter.query ?? ""
+            priorityFilter = view.filter.priority
+            labelFilter = view.filter.labelNameOrID
+            cycleFilter = view.filter.cycleID
+            initiativeFilter = view.filter.initiativeID
+            includeArchived = view.filter.includeArchived
+            reloadSelectedProjectData()
+        case .deleteSavedView(let id):
+            performWrite { repo in
+                try repo.deleteSavedView(id: id)
+            }
+
+        case .exportJSON(let url):
+            runExportJSON(to: url)
+        case .importJSON(let url):
+            runImportJSON(from: url)
+        case .exportMarkdown(let url):
+            runExportMarkdown(to: url)
 
         case .selectIssue(let issueID):
             selectedIssueID = issueID
@@ -274,10 +395,32 @@ public final class AppStore {
     }
 
     private func reloadSelectedProjectData() {
-        guard let session, let selectedProjectID else {
+        guard let session else {
             columns = []
             issueTypes = []
             labels = []
+            cycles = []
+            initiatives = []
+            customFields = []
+            savedViews = []
+            issues = []
+            selectedIssueDetail = nil
+            return
+        }
+
+        do {
+            initiatives = try session.repository.listInitiatives()
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+
+        guard let selectedProjectID else {
+            columns = []
+            issueTypes = []
+            labels = []
+            cycles = []
+            customFields = []
+            savedViews = []
             issues = []
             selectedIssueDetail = nil
             return
@@ -287,11 +430,28 @@ public final class AppStore {
             columns = try session.repository.listColumns(projectIDOrKey: selectedProjectID)
             issueTypes = try session.repository.listIssueTypes(projectIDOrKey: selectedProjectID)
             labels = try session.repository.listLabels(projectIDOrKey: selectedProjectID)
+            cycles = try session.repository.listCycles(projectIDOrKey: selectedProjectID)
+            customFields = try session.repository.listCustomFields(projectIDOrKey: selectedProjectID)
+            savedViews = try session.repository.listSavedViews(projectIDOrKey: selectedProjectID)
             reloadIssues()
             reloadSelectedIssueDetail()
         } catch {
             self.errorMessage = error.localizedDescription
         }
+    }
+
+    private func currentIssueFilter(forProjectID projectID: String) -> IssueFilter {
+        let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return IssueFilter(
+            projectKeyOrID: projectID,
+            columnIdentifier: nil,
+            priority: priorityFilter,
+            labelNameOrID: labelFilter,
+            cycleID: cycleFilter,
+            initiativeID: initiativeFilter,
+            query: trimmedQuery.isEmpty ? nil : trimmedQuery,
+            includeArchived: includeArchived
+        )
     }
 
     private func reloadIssues() {
@@ -301,15 +461,7 @@ public final class AppStore {
         }
 
         do {
-            let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-            let filter = IssueFilter(
-                projectKeyOrID: selectedProjectID,
-                columnIdentifier: nil,
-                priority: priorityFilter,
-                labelNameOrID: labelFilter,
-                query: trimmedQuery.isEmpty ? nil : trimmedQuery,
-                includeArchived: includeArchived
-            )
+            let filter = currentIssueFilter(forProjectID: selectedProjectID)
             issues = try session.repository.listIssues(filter: filter)
         } catch {
             self.errorMessage = error.localizedDescription
@@ -379,6 +531,66 @@ public final class AppStore {
             let referenced = try session.repository.allReferencedAttachmentSHA256s()
             lastGCReport = try session.attachments.collectGarbage(referencedSHA256s: referenced)
             errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func withSecurityScope<T>(for url: URL, _ body: () throws -> T) rethrows -> T {
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer {
+            if didAccess {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        return try body()
+    }
+
+    private func runExportJSON(to directoryURL: URL) {
+        guard let exporter = session?.exporter else {
+            errorMessage = "エクスポータが設定されていません。"
+            return
+        }
+        do {
+            let report = try withSecurityScope(for: directoryURL) {
+                try exporter.exportJSON(to: directoryURL)
+            }
+            errorMessage = nil
+            statusMessage = "JSON バックアップ完了: \(report.projectCount) プロジェクト / \(report.issueCount) Issue / \(report.attachmentCount) 添付"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func runImportJSON(from directoryURL: URL) {
+        guard let exporter = session?.exporter else {
+            errorMessage = "エクスポータが設定されていません。"
+            return
+        }
+        do {
+            let report = try withSecurityScope(for: directoryURL) {
+                try exporter.importJSON(from: directoryURL)
+            }
+            errorMessage = nil
+            statusMessage = "JSON 復元完了: \(report.projectCount) プロジェクト / \(report.issueCount) Issue / \(report.attachmentCount) 添付"
+            refreshWorkspace()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func runExportMarkdown(to directoryURL: URL) {
+        guard let exporter = session?.exporter else {
+            errorMessage = "エクスポータが設定されていません。"
+            return
+        }
+        let projectKey = selectedProject?.key
+        do {
+            let report = try withSecurityScope(for: directoryURL) {
+                try exporter.exportMarkdown(to: directoryURL, projectIDOrKey: projectKey)
+            }
+            errorMessage = nil
+            statusMessage = "Markdown 出力完了: \(report.fileCount) ファイル / \(report.attachmentCount) 添付"
         } catch {
             errorMessage = error.localizedDescription
         }

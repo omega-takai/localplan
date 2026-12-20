@@ -15,11 +15,13 @@ struct LocalPlanApp: App {
             let layout = DataDirectoryLayout(rootURL: url)
             let database = try AppDatabase.open(layout: layout)
             let notifier = DarwinDatabaseChangeNotifier()
+            let attachmentStore = AttachmentStore(layout: layout)
             return WorkspaceSession(
                 statusProvider: GRDBDatabaseStatusRepository(database: database),
                 repository: GRDBWorkspaceRepository(database: database, notifier: notifier),
-                attachments: AttachmentStore(layout: layout),
-                changeObserver: DatabaseChangeObserver(dataDirectoryURL: layout.rootURL)
+                attachments: attachmentStore,
+                changeObserver: DatabaseChangeObserver(dataDirectoryURL: layout.rootURL),
+                exporter: WorkspaceExporter(database: database, attachmentStore: attachmentStore, notifier: notifier)
             )
         }
         _store = State(initialValue: store)

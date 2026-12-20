@@ -15,7 +15,7 @@
 |---|---|---|---|---|
 | **Phase 0: ドキュメント整備・プロジェクト土台** | 高 | 要件・技術・セキュリティ・ロードマップ文書、Git / `Local.xcconfig.template`、Xcode + ローカル SwiftPM 分割（`LocalPlanCLI` 雛形含む）、App Sandbox、共有データディレクトリ基盤、GRDB 接続、Swift Testing | 0.5〜1週（10〜20h） | **完了** |
 | **Phase 1: 真の MVP（日次利用＆ローカル連携版）** | 高 | コア 10 テーブル CRUD、自動バックアップ付きマイグレーション、添付 SHA-256 管理＋GC、Kanban・Table・右インスペクタ・補助ウィンドウ・クイック入力、**JSON CLI & `localplan serve`（`127.0.0.1` REST API）**、GUI リアルタイム反映、セキュリティ実機検証 | 3.5〜4.5週（70〜90h） | **実装完了（手動 UI 操作・Instruments 計測待ち）** |
-| **Phase 2: 計画・検索・可搬性・MCP 拡張** | 中 | Timeline / Calendar（`Canvas`＋期日ドラッグ）、FTS5 全文検索（`trigram`＋2文字以下 `LIKE`）、Cycles / Initiatives / カスタムフィールド / SavedView、JSON & Markdown エクスポート、**`localplan mcp`（stdio MCP サーバ）** | 2.5〜3.5週（50〜70h） | 未着手 |
+| **Phase 2: 計画・検索・可搬性・MCP 拡張** | 中 | Timeline / Calendar（`Canvas`＋期日ドラッグ）、FTS5 全文検索（`trigram`＋2文字以下 `LIKE`）、Cycles / Initiatives / カスタムフィールド / SavedView、JSON & Markdown エクスポート、**`localplan mcp`（stdio MCP サーバ）** | 2.5〜3.5週（50〜70h） | **実装完了（手動 UI 操作・Instruments 計測待ち）** |
 | **Phase 3: ナレッジ・ローカルイベント連携** | 低〜中 | ローカル Docs（階層＋簡易リビジョン）、Notes（付箋キャンバス）、簡易ダッシュボード、Docs 向け CLI / API / MCP 操作、ローカルイベントストリーム（`localplan watch`） | 2〜3週（40〜60h） | 未着手 |
 
 ---
@@ -56,16 +56,17 @@
 
 ### Phase 2: 計画・検索・可搬性・MCP 拡張
 - **タスク**:
-  - [ ] `Storage`: `cycle`, `initiative`, `custom_field`, `issue_custom_field_value`, `saved_view` の追加マイグレーション
-  - [ ] `Storage`: FTS5 仮想テーブル（`tokenize='trigram'`、トリガー同期）＋ 2 文字以下 `LIKE` フォールバック実装と検索性能ベンチマーク
-  - [ ] `AppFeatures`: Timeline / Calendar ビュー（`Canvas` 一括描画＋期日ドラッグオーバーレイ）
-  - [ ] `AppFeatures`: Cycles（未完了繰越）・Initiatives・カスタムフィールド編集・SavedView 保存／呼出
-  - [ ] `Storage` / `AppFeatures`: JSON フルエクスポート／インポート、Frontmatter 付き Markdown エクスポート（添付相対リンク）
-  - [ ] `LocalPlanCLI`: `localplan mcp`（stdio MCP サーバ）および CLI / HTTP API への FTS5 検索・Cycles・カスタムフィールド対応追加
+  - [x] `Storage`: `cycle`, `initiative`, `custom_field`, `issue_custom_field_value`, `saved_view` の追加マイグレーション（`v2_planning_and_fts5`、移行前自動バックアップ付き）
+  - [x] `Storage`: FTS5 仮想テーブル（`tokenize='trigram'`、トリガー同期・`rebuild`）＋ 2 文字以下 `LIKE` フォールバック実装と検索性能ベンチマーク（3,000 件 Debug 実測: 投入 203ms / 全件取得 294ms / Todo+Urgent フィルタ 11.6ms / FTS5 `'緊急レビュー'` 3.4ms / `LIKE` `'緊急'` 3.5ms）
+  - [x] `AppFeatures`: Timeline / Calendar ビュー（`Canvas` 一括描画＋ドラッグによる日程シフト／期日 D&D）
+  - [x] `AppFeatures`: Cycles（未完了繰越）・Initiatives・カスタムフィールド編集・SavedView 保存／呼出
+  - [x] `Storage` / `AppFeatures`: JSON フルエクスポート／インポート（SHA-256 添付検証・2 パス `parent_id` 復元・FTS5 再構築）、Frontmatter 付き Markdown エクスポート（添付相対リンク）
+  - [x] `LocalPlanCLI`: `localplan mcp`（stdio MCP サーバ、12 ツール）および CLI / HTTP API への FTS5 検索・Cycles・Initiatives・カスタムフィールド・Export/Import 対応追加
+  - [ ] 手動検証（残存）: Timeline / Calendar ビューの実機操作感・Instruments での描画 FPS 実測、Claude Code 等実 MCP クライアントとの接続確認
 - **完了条件（DoD）**:
-  - 日本語 1〜2 文字および 3 文字以上の検索が 3,000 件規模で実用速度で返る。
-  - JSON エクスポートしたデータを新規空 DB にインポートし、全リレーションと添付ファイル参照が復元できる。
-  - Claude Code 等のローカル MCP クライアントから `localplan mcp` 経由でチケット検索・登録・更新・コメント追加ができる。
+  - 日本語 1〜2 文字および 3 文字以上の検索が 3,000 件規模で実用速度で返る（自動ベンチマークで 3.4ms〜3.5ms を確認済み）。
+  - JSON エクスポートしたデータを新規空 DB にインポートし、全リレーションと添付ファイル参照が復元できる（`WorkspaceExporterTests` / `MCPAndPhase2CLITests` で確認済み）。
+  - `localplan mcp` 経由で JSON-RPC `initialize` / `tools/list` / `tools/call`（検索・登録・更新・コメント・Cycle 繰越）が動作する（自動テスト・実バイナリスモークテストで確認済み）。
 
 ### Phase 3: ナレッジ・ローカルイベント連携
 - **タスク**:
@@ -91,6 +92,8 @@
 | 3,000 件ベンチマーク＆`DateFormatting` 最適化 | `ISO8601DateFormatter` キャッシュ化により Debug ビルドで全件取得 **1,155ms → 277ms**、日本語 `LIKE` 検索 **12ms → 3.4ms** を実測（2026-12-20） |
 | `localplan serve` バインド・認証実機検証 | `lsof` で `127.0.0.1` LISTEN のみ（外部接続ゼロ）、`serve.token` `0600`、`curl` で `401`/`403`/`200`・CORS 非返却を確認済み（2026-12-20） |
 | `LocalPlan.app` Entitlements 検証 | `codesign` で `app-sandbox = true`, `files.user-selected.read-write = true`, `files.bookmarks.app-scope = true`, `network.*` 完全不在を再確認済み（2026-12-20） |
+| Phase 2 FTS5 3,000 件ベンチマーク | Debug ビルドで投入 **203ms** / 全件取得 **294ms** / フィルタ **11.6ms** / FTS5 `'緊急レビュー'` **3.4ms** / `LIKE` `'緊急'` **3.5ms** を実測（2026-12-20） |
+| `localplan mcp` スモーク検証 | 実バイナリ `localplan mcp` に対する stdio JSON-RPC `initialize` / `tools/list`（12 ツール）応答を確認済み（2026-12-20） |
 
 ### 3.2 残存リスク・今後の検証事項
 | 領域 | 内容・懸念 | 対応タイミング・方針 |
