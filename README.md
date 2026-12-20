@@ -6,7 +6,7 @@ LocalPlan は OSS のプロジェクト管理ツール [croffasia/itsaplan](http
 
 AI 機能は内蔵せず、Chatwork / Slack 連携システムや Claude Code などの外部プロセスが **GUI を介さずローカルでチケット登録・参照・更新できるインターフェース**（JSON CLI / `localplan serve` / 将来 `localplan mcp`）を提供する疎結合アーキテクチャを採ります。
 
-> **現在のステータス:** 設計・ドキュメント整備フェーズ（実装着手前）
+> **現在のステータス:** Phase 0〜3 実装完了（手動 UI 操作・Instruments 計測・実 MCP クライアント接続確認待ち）
 
 ---
 
@@ -33,10 +33,10 @@ AI 機能は内蔵せず、Chatwork / Slack 連携システムや Claude Code �
 
 | フェーズ | 概要 | 状態 |
 |---|---|---|
-| **Phase 0** | 要件・設計ドキュメント整備、Xcode + ローカル SwiftPM 分割（`LocalPlanCLI` 雛形含む）、App Sandbox、共有データディレクトリ基盤、GRDB 接続、Swift Testing 基盤 | ドキュメント整備中 |
-| **Phase 1（MVP）** | Project / Column / Issue CRUD、Kanban・Table・右インスペクタ・クイック入力、添付 SHA-256 管理、自動バックアップ移行、**JSON CLI & `localplan serve`（`127.0.0.1` REST API）**、GUI リアルタイム反映、セキュリティ実機検証 | 未着手 |
-| **Phase 2** | Timeline / Calendar（`Canvas`）、FTS5 全文検索（`trigram` + `LIKE` フォールバック）、Cycles / Initiatives / カスタムフィールド / SavedView、JSON & Markdown エクスポート、**`localplan mcp`（stdio MCP サーバ）** | 未着手 |
-| **Phase 3** | ローカル Docs、Notes キャンバス、簡易ダッシュボード、Docs 向け CLI / API / MCP 操作、ローカルイベントストリーム（`localplan watch`） | 未着手 |
+| **Phase 0** | 要件・設計ドキュメント整備、Xcode + ローカル SwiftPM 分割（`LocalPlanCLI` 雛形含む）、App Sandbox、共有データディレクトリ基盤、GRDB 接続、Swift Testing 基盤 | **完了** |
+| **Phase 1（MVP）** | Project / Column / Issue CRUD、Kanban・Table・右インスペクタ・クイック入力、添付 SHA-256 管理、自動バックアップ移行、**JSON CLI & `localplan serve`（`127.0.0.1` REST API）**、GUI リアルタイム反映、セキュリティ実機検証 | **実装完了（手動確認待ち）** |
+| **Phase 2** | Timeline / Calendar（`Canvas`）、FTS5 全文検索（`trigram` + `LIKE` フォールバック）、Cycles / Initiatives / カスタムフィールド / SavedView、JSON & Markdown エクスポート、**`localplan mcp`（stdio MCP サーバ）** | **実装完了（手動確認待ち）** |
+| **Phase 3** | ローカル Docs（階層・リビジョン・Issue リンク・FTS5 検索）、Notes キャンバス、簡易ダッシュボード、Docs 向け CLI / API / MCP 操作、ローカルイベントストリーム（`localplan watch`） | **実装完了（手動確認待ち）** |
 
 詳細は [docs/roadmap.md](docs/roadmap.md) を参照してください。
 
@@ -51,6 +51,29 @@ AI 機能は内蔵せず、Chatwork / Slack 連携システムや Claude Code �
   - Xcode 27.3
   - Apple Swift 6.4.4
   - SQLite 3.54.0（`ENABLE_FTS5` 有効を確認済み）
+
+---
+
+## CLI / ローカル連携コマンド例
+
+```bash
+# ステータス確認
+localplan status --data-dir ~/LocalPlanData --json
+
+# Project / Issue / Doc 操作
+localplan project create --key LP --name "LocalPlan" --data-dir ~/LocalPlanData --json
+localplan issue create --project LP --title "設計確認" --priority high --data-dir ~/LocalPlanData --json
+localplan doc create --project LP --title "設計メモ" --body "ローカル Markdown" --data-dir ~/LocalPlanData --json
+
+# ローカル HTTP REST API（127.0.0.1 固定・Bearer トークン必須）
+localplan serve --data-dir ~/LocalPlanData --port 47821
+
+# stdio MCP サーバ（16 ツール）
+localplan mcp --data-dir ~/LocalPlanData
+
+# ローカルイベントストリーム（JSON Lines）
+localplan watch --data-dir ~/LocalPlanData --from-start --once
+```
 
 ---
 

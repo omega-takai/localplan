@@ -16,7 +16,7 @@
 | **Phase 0: ドキュメント整備・プロジェクト土台** | 高 | 要件・技術・セキュリティ・ロードマップ文書、Git / `Local.xcconfig.template`、Xcode + ローカル SwiftPM 分割（`LocalPlanCLI` 雛形含む）、App Sandbox、共有データディレクトリ基盤、GRDB 接続、Swift Testing | 0.5〜1週（10〜20h） | **完了** |
 | **Phase 1: 真の MVP（日次利用＆ローカル連携版）** | 高 | コア 10 テーブル CRUD、自動バックアップ付きマイグレーション、添付 SHA-256 管理＋GC、Kanban・Table・右インスペクタ・補助ウィンドウ・クイック入力、**JSON CLI & `localplan serve`（`127.0.0.1` REST API）**、GUI リアルタイム反映、セキュリティ実機検証 | 3.5〜4.5週（70〜90h） | **実装完了（手動 UI 操作・Instruments 計測待ち）** |
 | **Phase 2: 計画・検索・可搬性・MCP 拡張** | 中 | Timeline / Calendar（`Canvas`＋期日ドラッグ）、FTS5 全文検索（`trigram`＋2文字以下 `LIKE`）、Cycles / Initiatives / カスタムフィールド / SavedView、JSON & Markdown エクスポート、**`localplan mcp`（stdio MCP サーバ）** | 2.5〜3.5週（50〜70h） | **実装完了（手動 UI 操作・Instruments 計測待ち）** |
-| **Phase 3: ナレッジ・ローカルイベント連携** | 低〜中 | ローカル Docs（階層＋簡易リビジョン）、Notes（付箋キャンバス）、簡易ダッシュボード、Docs 向け CLI / API / MCP 操作、ローカルイベントストリーム（`localplan watch`） | 2〜3週（40〜60h） | 未着手 |
+| **Phase 3: ナレッジ・ローカルイベント連携** | 低〜中 | ローカル Docs（階層＋簡易リビジョン）、Notes（付箋キャンバス）、簡易ダッシュボード、Docs 向け CLI / API / MCP 操作、ローカルイベントストリーム（`localplan watch`） | 2〜3週（40〜60h） | **実装完了（手動 UI 操作・Instruments 計測待ち）** |
 
 ---
 
@@ -70,12 +70,13 @@
 
 ### Phase 3: ナレッジ・ローカルイベント連携
 - **タスク**:
-  - [ ] `Storage` / `AppFeatures`: Docs（Markdown 階層、Issue 参照、簡易リビジョン）、Notes（付箋キャンバス）、簡易ダッシュボード
-  - [ ] `LocalPlanCLI`: Docs 向け CLI / HTTP API / MCP 操作追加
-  - [ ] `LocalPlanCLI`: ローカルイベントストリーム（`localplan watch` 等、stdout JSON Lines で変更イベント通知）
+  - [x] `Storage` / `AppFeatures`: Docs（Markdown 階層、Issue 参照、簡易リビジョン・復元、FTS5 日本語検索）、Notes（付箋キャンバス）、簡易ダッシュボード（KPI・分布バー・Cycle 進捗・直近期日）
+  - [x] `LocalPlanCLI`: Docs 向け CLI / HTTP API / MCP 操作追加（MCP 16 ツール）
+  - [x] `LocalPlanCLI`: ローカルイベントストリーム（`localplan watch`、stdout JSON Lines で変更イベント通知）
+  - [ ] 手動検証（残存）: Docs / Notes / Dashboard の実機操作感・Instruments 描画計測、外部プロセスとの長時間 `localplan watch` 連携確認
 - **完了条件（DoD）**:
-  - Docs / Notes / ダッシュボードが既存 Issue と連携して動作する。
-  - 外部システムがローカルで Docs 参照およびチケット変更イベントの購読をできる。
+  - Docs / Notes / ダッシュボードが既存 Issue と連携して動作する（自動テストで確認済み）。
+  - 外部システムがローカルで Docs 参照およびチケット変更イベントの購読をできる（`Phase3CLIWatchAndDocsTests`・実バイナリ `localplan watch --from-start --once` スモークテストで確認済み）。
 
 ---
 
@@ -93,7 +94,8 @@
 | `localplan serve` バインド・認証実機検証 | `lsof` で `127.0.0.1` LISTEN のみ（外部接続ゼロ）、`serve.token` `0600`、`curl` で `401`/`403`/`200`・CORS 非返却を確認済み（2026-12-20） |
 | `LocalPlan.app` Entitlements 検証 | `codesign` で `app-sandbox = true`, `files.user-selected.read-write = true`, `files.bookmarks.app-scope = true`, `network.*` 完全不在を再確認済み（2026-12-20） |
 | Phase 2 FTS5 3,000 件ベンチマーク | Debug ビルドで投入 **203ms** / 全件取得 **294ms** / フィルタ **11.6ms** / FTS5 `'緊急レビュー'` **3.4ms** / `LIKE` `'緊急'` **3.5ms** を実測（2026-12-20） |
-| `localplan mcp` スモーク検証 | 実バイナリ `localplan mcp` に対する stdio JSON-RPC `initialize` / `tools/list`（12 ツール）応答を確認済み（2026-12-20） |
+| `localplan mcp` スモーク検証 | 実バイナリ `localplan mcp` に対する stdio JSON-RPC `initialize` / `tools/list`（12 ツール→Phase 3 で 16 ツール）応答を確認済み（2026-12-20） |
+| `localplan watch` スモーク検証 | 実バイナリ `localplan watch --from-start --once` にて `project.created` / `issue.created` / `document.created` のコンパクト JSON Lines 出力を確認済み（2026-12-20） |
 
 ### 3.2 残存リスク・今後の検証事項
 | 領域 | 内容・懸念 | 対応タイミング・方針 |

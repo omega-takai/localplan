@@ -742,4 +742,60 @@ struct AppStoreTests {
         #expect(exporter.exportedMarkdownRequests.first?.1 == "LP")
         #expect(store.statusMessage?.contains("Markdown 出力完了") == true)
     }
+
+    @Test("manages Docs, revisions, NoteBoards, and Dashboard metrics")
+    func phase3KnowledgeAndDashboardWorkflow() throws {
+        let repo = InMemoryWorkspaceRepository()
+        let store = AppStore { _ in
+            WorkspaceSession(
+                statusProvider: MockStatusProvider(result: .success(self.sampleStatus)),
+                repository: repo,
+                attachments: MockAttachmentManager(),
+                changeObserver: nil
+            )
+        }
+
+        store.send(.configureDataDirectory(URL(fileURLWithPath: "/tmp/data", isDirectory: true)))
+        store.send(.createProject(CreateProjectInput(key: "LP", name: "LocalPlan")))
+
+        // Issue for linking & dashboard metrics
+        store.send(.createIssue(CreateIssueInput(projectKeyOrID: "LP", title: "Overdue Task", priority: .urgent, dueDate: Date(timeIntervalSinceNow: -86_400 * 2))))
+        let issueID = try #require(store.selectedIssueID)
+
+        // Dashboard metrics
+        let metrics = store.dashboardMetrics
+        #expect(metrics.totalIssues == 1)
+        #expect(metrics.openIssues == 1)
+        #expect(metrics.overdueIssues == 1)
+        #expect(metrics.upcomingDueIssues.map(\.id) == [issueID])
+
+        // Docs create / update / revision restore / link / delete
+        store.send(.createDocument(title: "設計書", parentID: nil, bodyMarkdown: "v1"))
+        let docID = try #require(store.selectedDocumentID)
+        store.send(.updateDocument(id: docID, title: "設計書改", bodyMarkdown: "v2", parentID: nil, clearParent: false))
+        #expect(store.selectedDocumentDetail?.document.title == "設計書改")
+        let revID = try #require(store.selectedDocumentDetail?.revisions.first?.id)
+
+        store.send(.restoreDocumentRevision(documentID: docID, revisionID: revID))
+        #expect(store.selectedDocumentDetail?.document.title == "設計書")
+        #expect(store.selectedDocumentDetail?.document.bodyMarkdown == "v1")
+
+        store.send(.linkDocumentIssue(documentID: docID, issueIDOrKey: "LP-1"))
+        #expect(store.selectedDocumentDetail?.linkedIssues.map(\.key) == ["LP-1"])
+        store.send(.unlinkDocumentIssue(documentID: docID, issueIDOrKey: "LP-1"))
+        #expect(store.selectedDocumentDetail?.linkedIssues.isEmpty == true)
+
+        store.send(.deleteDocument(docID))
+        #expect(store.documents.isEmpty)
+        #expect(store.selectedDocumentID == nil)
+
+        // NoteBoards create / update / delete
+        store.send(.createNoteBoard(title: "アイデア"))
+        let boardID = try #require(store.selectedNoteBoardID)
+        let node = NoteStickyNode(text: "メモ", x: 100, y: 80, colorToken: "blue")
+        store.send(.updateNoteBoard(id: boardID, title: nil, nodes: [node]))
+        #expect(store.selectedNoteBoard?.nodes.count == 1)
+        store.send(.deleteNoteBoard(boardID))
+        #expect(store.noteBoards.isEmpty)
+    }
 }

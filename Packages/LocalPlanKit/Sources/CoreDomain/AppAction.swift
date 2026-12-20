@@ -158,6 +158,22 @@ public enum AppAction: Sendable, Equatable {
     case addComment(issueIDOrKey: String, body: String)
     case deleteComment(id: String)
 
+    // Docs
+    case selectDocument(String?)
+    case setDocumentSearchQuery(String)
+    case createDocument(title: String, parentID: String?, bodyMarkdown: String)
+    case updateDocument(id: String, title: String?, bodyMarkdown: String?, parentID: String?, clearParent: Bool)
+    case restoreDocumentRevision(documentID: String, revisionID: String)
+    case deleteDocument(String)
+    case linkDocumentIssue(documentID: String, issueIDOrKey: String)
+    case unlinkDocumentIssue(documentID: String, issueIDOrKey: String)
+
+    // Notes
+    case selectNoteBoard(String?)
+    case createNoteBoard(title: String)
+    case updateNoteBoard(id: String, title: String?, nodes: [NoteStickyNode]?)
+    case deleteNoteBoard(String)
+
     // Sheets / overlays
     case setQuickInputPresented(Bool)
     case setCreateProjectPresented(Bool)

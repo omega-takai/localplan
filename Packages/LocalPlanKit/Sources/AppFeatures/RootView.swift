@@ -108,6 +108,26 @@ public struct RootView: View {
             }
 
             if store.selectedProject != nil {
+                Section("ワークスペース") {
+                    ForEach(WorkspaceViewMode.allCases, id: \.self) { mode in
+                        let isSelected = store.viewMode == mode
+                        Button {
+                            store.send(.setViewMode(mode))
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: mode.systemImageName)
+                                    .font(.caption)
+                                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                                    .frame(width: 16)
+                                Text(mode.title)
+                                    .fontWeight(isSelected ? .semibold : .regular)
+                                Spacer()
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
                 Section {
                     if store.savedViews.isEmpty {
                         Text("保存ビューなし")
@@ -340,8 +360,10 @@ public struct RootView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                filterBar
-                Divider()
+                if store.viewMode.isIssueView {
+                    filterBar
+                    Divider()
+                }
 
                 switch store.viewMode {
                 case .kanban:
@@ -352,12 +374,12 @@ public struct RootView: View {
                     TimelineView()
                 case .calendar:
                     CalendarBoardView()
-                case .docs, .notes, .dashboard:
-                    ContentUnavailableView(
-                        "\(store.viewMode.title) ビュー準備中",
-                        systemImage: store.viewMode.systemImageName
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .docs:
+                    DocsWorkspaceView()
+                case .notes:
+                    NotesCanvasView()
+                case .dashboard:
+                    DashboardView()
                 }
             }
         }
@@ -452,11 +474,13 @@ public struct RootView: View {
                 set: { store.send(.setViewMode($0)) }
             )) {
                 ForEach(WorkspaceViewMode.allCases, id: \.self) { mode in
-                    Text(mode.title).tag(mode)
+                    Image(systemName: mode.systemImageName)
+                        .help(mode.title)
+                        .tag(mode)
                 }
             }
             .pickerStyle(.segmented)
-            .frame(width: 310)
+            .frame(width: 260)
             .disabled(store.selectedProject == nil)
         }
 

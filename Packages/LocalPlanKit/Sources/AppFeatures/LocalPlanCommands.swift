@@ -51,6 +51,26 @@ public struct LocalPlanCommands: Commands {
 
             Divider()
 
+            Button("Docs") {
+                store.send(.setViewMode(.docs))
+            }
+            .keyboardShortcut("5", modifiers: .command)
+            .disabled(store.selectedProject == nil)
+
+            Button("Notes") {
+                store.send(.setViewMode(.notes))
+            }
+            .keyboardShortcut("6", modifiers: .command)
+            .disabled(store.selectedProject == nil)
+
+            Button("Dashboard") {
+                store.send(.setViewMode(.dashboard))
+            }
+            .keyboardShortcut("7", modifiers: .command)
+            .disabled(store.selectedProject == nil)
+
+            Divider()
+
             Button("ワークスペースを再読み込み") {
                 store.send(.refreshWorkspace)
             }

@@ -24,14 +24,20 @@ public final class AppStore {
     public private(set) var customFields: [CustomField] = []
     public private(set) var savedViews: [SavedView] = []
     public private(set) var issues: [Issue] = []
+    public private(set) var documents: [Document] = []
+    public private(set) var noteBoards: [NoteBoard] = []
 
     // Selection & detail
     public private(set) var selectedIssueID: String?
     public private(set) var selectedIssueDetail: IssueDetail?
+    public private(set) var selectedDocumentID: String?
+    public private(set) var selectedDocumentDetail: DocumentDetail?
+    public private(set) var selectedNoteBoardID: String?
 
     // View & filters
     public var viewMode: WorkspaceViewMode = .kanban
     public var searchQuery: String = ""
+    public var documentSearchQuery: String = ""
     public var priorityFilter: IssuePriority?
     public var labelFilter: String?
     public var cycleFilter: String?
@@ -55,6 +61,15 @@ public final class AppStore {
     public var selectedProject: Project? {
         guard let selectedProjectID else { return nil }
         return projects.first { $0.id == selectedProjectID }
+    }
+
+    public var selectedNoteBoard: NoteBoard? {
+        guard let selectedNoteBoardID else { return noteBoards.first }
+        return noteBoards.first { $0.id == selectedNoteBoardID }
+    }
+
+    public var dashboardMetrics: DashboardMetrics {
+        DashboardMetrics.compute(columns: columns, issues: issues, cycles: cycles)
     }
 
     public func issues(inColumnID columnID: String) -> [Issue] {
@@ -96,6 +111,9 @@ public final class AppStore {
             selectedProjectID = projectID
             selectedIssueID = nil
             selectedIssueDetail = nil
+            selectedDocumentID = nil
+            selectedDocumentDetail = nil
+            selectedNoteBoardID = nil
             cycleFilter = nil
             reloadSelectedProjectData()
         case .createProject(let input):
@@ -330,6 +348,81 @@ public final class AppStore {
                 try repo.deleteComment(id: id)
             }
 
+        case .selectDocument(let documentID):
+            selectedDocumentID = documentID
+            reloadSelectedDocumentDetail()
+        case .setDocumentSearchQuery(let query):
+            documentSearchQuery = query
+            reloadDocuments()
+        case .createDocument(let title, let parentID, let bodyMarkdown):
+            guard let projectID = selectedProjectID else {
+                errorMessage = "プロジェクトが選択されていません。"
+                return
+            }
+            performWrite { repo in
+                let doc = try repo.createDocument(
+                    projectIDOrKey: projectID,
+                    parentID: parentID,
+                    title: title,
+                    bodyMarkdown: bodyMarkdown
+                )
+                self.selectedDocumentID = doc.id
+            }
+        case .updateDocument(let id, let title, let bodyMarkdown, let parentID, let clearParent):
+            performWrite { repo in
+                _ = try repo.updateDocument(
+                    id: id,
+                    title: title,
+                    bodyMarkdown: bodyMarkdown,
+                    parentID: parentID,
+                    clearParent: clearParent
+                )
+            }
+        case .restoreDocumentRevision(let documentID, let revisionID):
+            performWrite { repo in
+                _ = try repo.restoreDocumentRevision(documentID: documentID, revisionID: revisionID)
+                self.statusMessage = "リビジョンを復元しました。"
+            }
+        case .deleteDocument(let id):
+            performWrite { repo in
+                try repo.deleteDocument(id: id)
+                if self.selectedDocumentID == id {
+                    self.selectedDocumentID = nil
+                    self.selectedDocumentDetail = nil
+                }
+            }
+        case .linkDocumentIssue(let documentID, let issueIDOrKey):
+            performWrite { repo in
+                try repo.linkDocumentIssue(documentID: documentID, issueIDOrKey: issueIDOrKey)
+            }
+        case .unlinkDocumentIssue(let documentID, let issueIDOrKey):
+            performWrite { repo in
+                try repo.unlinkDocumentIssue(documentID: documentID, issueIDOrKey: issueIDOrKey)
+            }
+
+        case .selectNoteBoard(let boardID):
+            selectedNoteBoardID = boardID
+        case .createNoteBoard(let title):
+            guard let projectID = selectedProjectID else {
+                errorMessage = "プロジェクトが選択されていません。"
+                return
+            }
+            performWrite { repo in
+                let board = try repo.createNoteBoard(projectIDOrKey: projectID, title: title)
+                self.selectedNoteBoardID = board.id
+            }
+        case .updateNoteBoard(let id, let title, let nodes):
+            performWrite { repo in
+                _ = try repo.updateNoteBoard(id: id, title: title, nodes: nodes)
+            }
+        case .deleteNoteBoard(let id):
+            performWrite { repo in
+                try repo.deleteNoteBoard(id: id)
+                if self.selectedNoteBoardID == id {
+                    self.selectedNoteBoardID = nil
+                }
+            }
+
         case .setQuickInputPresented(let presented):
             isQuickInputPresented = presented
         case .setCreateProjectPresented(let presented):
@@ -404,7 +497,10 @@ public final class AppStore {
             customFields = []
             savedViews = []
             issues = []
+            documents = []
+            noteBoards = []
             selectedIssueDetail = nil
+            selectedDocumentDetail = nil
             return
         }
 
@@ -422,7 +518,10 @@ public final class AppStore {
             customFields = []
             savedViews = []
             issues = []
+            documents = []
+            noteBoards = []
             selectedIssueDetail = nil
+            selectedDocumentDetail = nil
             return
         }
 
@@ -433,8 +532,16 @@ public final class AppStore {
             cycles = try session.repository.listCycles(projectIDOrKey: selectedProjectID)
             customFields = try session.repository.listCustomFields(projectIDOrKey: selectedProjectID)
             savedViews = try session.repository.listSavedViews(projectIDOrKey: selectedProjectID)
+            noteBoards = try session.repository.listNoteBoards(projectIDOrKey: selectedProjectID)
+            if let currentBoardID = selectedNoteBoardID, noteBoards.contains(where: { $0.id == currentBoardID }) {
+                // keep
+            } else {
+                selectedNoteBoardID = noteBoards.first?.id
+            }
             reloadIssues()
             reloadSelectedIssueDetail()
+            reloadDocuments()
+            reloadSelectedDocumentDetail()
         } catch {
             self.errorMessage = error.localizedDescription
         }
@@ -478,6 +585,34 @@ public final class AppStore {
             selectedIssueDetail = try session.repository.getIssueDetail(idOrKey: selectedIssueID)
         } catch {
             selectedIssueDetail = nil
+        }
+    }
+
+    private func reloadDocuments() {
+        guard let session, let selectedProjectID else {
+            documents = []
+            return
+        }
+        do {
+            let trimmed = documentSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            documents = try session.repository.listDocuments(
+                projectIDOrKey: selectedProjectID,
+                query: trimmed.isEmpty ? nil : trimmed
+            )
+        } catch {
+            self.errorMessage = error.localizedDescription
+        }
+    }
+
+    private func reloadSelectedDocumentDetail() {
+        guard let session, let selectedDocumentID else {
+            selectedDocumentDetail = nil
+            return
+        }
+        do {
+            selectedDocumentDetail = try session.repository.getDocumentDetail(id: selectedDocumentID)
+        } catch {
+            selectedDocumentDetail = nil
         }
     }
 
