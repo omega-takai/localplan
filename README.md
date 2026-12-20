@@ -143,6 +143,7 @@ localplan watch --project LP
 - [llms.txt](llms.txt)
 - [docs/api-reference.md](docs/api-reference.md)
 - [docs/openapi.yaml](docs/openapi.yaml)
+- [docs/building-with-xcode.md](docs/building-with-xcode.md)
 - [docs/requirements.md](docs/requirements.md)
 - [docs/architecture.md](docs/architecture.md)
 - [docs/security-and-privacy.md](docs/security-and-privacy.md)
