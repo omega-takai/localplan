@@ -317,6 +317,73 @@ private final class InMemoryWorkspaceRepository: WorkspaceRepository, @unchecked
     }
 
     func deleteComment(id: String) throws { activities.removeAll { $0.id == id } }
+
+    var cycles: [Cycle] = []
+    var initiatives: [Initiative] = []
+    var customFields: [CustomField] = []
+    var customFieldValues: [IssueCustomFieldValue] = []
+    var savedViews: [SavedView] = []
+
+    func listCycles(projectIDOrKey: String) throws -> [Cycle] { cycles }
+    func createCycle(projectIDOrKey: String, name: String, description: String, startDate: Date, endDate: Date, status: CycleStatus) throws -> Cycle {
+        let p = try getProject(idOrKey: projectIDOrKey)
+        let c = Cycle(id: UUID().uuidString.lowercased(), projectID: p.id, name: name, description: description, startDate: startDate, endDate: endDate, status: status, createdAt: Date(), updatedAt: Date())
+        cycles.append(c)
+        return c
+    }
+    func updateCycle(id: String, name: String?, description: String?, startDate: Date?, endDate: Date?, status: CycleStatus?) throws -> Cycle {
+        guard let idx = cycles.firstIndex(where: { $0.id == id }) else { throw DomainError.notFound("cycle") }
+        if let name { cycles[idx].name = name }
+        if let status { cycles[idx].status = status }
+        return cycles[idx]
+    }
+    func rolloverCycle(fromCycleID: String, toCycleID: String) throws -> CycleRolloverResult {
+        var moved = 0
+        for i in issues.indices where issues[i].cycleID == fromCycleID {
+            issues[i].cycleID = toCycleID
+            moved += 1
+        }
+        return CycleRolloverResult(fromCycleID: fromCycleID, toCycleID: toCycleID, movedIssueCount: moved)
+    }
+
+    func listInitiatives() throws -> [Initiative] { initiatives }
+    func createInitiative(name: String, description: String, status: InitiativeStatus, targetDate: Date?) throws -> Initiative {
+        let item = Initiative(id: UUID().uuidString.lowercased(), name: name, description: description, status: status, targetDate: targetDate, createdAt: Date(), updatedAt: Date())
+        initiatives.append(item)
+        return item
+    }
+    func updateInitiative(id: String, name: String?, description: String?, status: InitiativeStatus?, targetDate: Date?, clearTargetDate: Bool) throws -> Initiative {
+        guard let idx = initiatives.firstIndex(where: { $0.id == id }) else { throw DomainError.notFound("initiative") }
+        if let name { initiatives[idx].name = name }
+        if let status { initiatives[idx].status = status }
+        return initiatives[idx]
+    }
+    func deleteInitiative(id: String) throws { initiatives.removeAll { $0.id == id } }
+
+    func listCustomFields(projectIDOrKey: String) throws -> [CustomField] { customFields }
+    func createCustomField(projectIDOrKey: String, name: String, fieldType: CustomFieldType, options: [String]) throws -> CustomField {
+        let p = try getProject(idOrKey: projectIDOrKey)
+        let f = CustomField(id: UUID().uuidString.lowercased(), projectID: p.id, name: name, fieldType: fieldType, options: options)
+        customFields.append(f)
+        return f
+    }
+    func deleteCustomField(id: String) throws { customFields.removeAll { $0.id == id } }
+    func setCustomFieldValue(issueIDOrKey: String, customFieldID: String, valueText: String) throws -> IssueCustomFieldValue {
+        let d = try getIssueDetail(idOrKey: issueIDOrKey)
+        let val = IssueCustomFieldValue(issueID: d.issue.id, customFieldID: customFieldID, valueText: valueText)
+        customFieldValues.removeAll { $0.issueID == d.issue.id && $0.customFieldID == customFieldID }
+        customFieldValues.append(val)
+        return val
+    }
+
+    func listSavedViews(projectIDOrKey: String) throws -> [SavedView] { savedViews }
+    func saveView(projectIDOrKey: String, name: String, viewMode: WorkspaceViewMode, filter: IssueFilter) throws -> SavedView {
+        let p = try getProject(idOrKey: projectIDOrKey)
+        let v = SavedView(id: UUID().uuidString.lowercased(), projectID: p.id, name: name, viewMode: viewMode, filter: filter, createdAt: Date(), updatedAt: Date())
+        savedViews.append(v)
+        return v
+    }
+    func deleteSavedView(id: String) throws { savedViews.removeAll { $0.id == id } }
 }
 
 private enum MockFailure: LocalizedError {

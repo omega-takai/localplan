@@ -151,6 +151,12 @@ public struct RootView: View {
                     KanbanBoardView()
                 case .table:
                     IssueTableView()
+                case .timeline, .calendar:
+                    ContentUnavailableView(
+                        "\(store.viewMode.title) ビュー準備中",
+                        systemImage: store.viewMode == .timeline ? "calendar.day.timeline.left" : "calendar"
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }

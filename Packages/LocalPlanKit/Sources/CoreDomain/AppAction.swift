@@ -44,14 +44,18 @@ public struct WorkspaceSession: Sendable {
     }
 }
 
-public enum WorkspaceViewMode: String, Sendable, Equatable, CaseIterable {
+public enum WorkspaceViewMode: String, Sendable, Equatable, Codable, CaseIterable {
     case kanban
     case table
+    case timeline
+    case calendar
 
     public var title: String {
         switch self {
         case .kanban: return "Kanban"
         case .table: return "Table"
+        case .timeline: return "Timeline"
+        case .calendar: return "Calendar"
         }
     }
 }

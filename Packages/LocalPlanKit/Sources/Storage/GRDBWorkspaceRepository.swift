@@ -326,6 +326,7 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
 
             let now = Date()
             let nowText = DateFormatting.string(from: now)
+            let startText = input.startDate.map(DateFormatting.string(from:))
             let dueText = input.dueDate.map(DateFormatting.string(from:))
             let issueID = UUID().uuidString.lowercased()
 
@@ -333,12 +334,14 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
                 sql: """
                 INSERT INTO issue (
                     id, project_id, number, column_id, issue_type_id, parent_id,
-                    title, body_markdown, priority, due_date, position, created_at, updated_at, archived_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                    title, body_markdown, priority, start_date, due_date, cycle_id, initiative_id,
+                    position, created_at, updated_at, archived_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
                 """,
                 arguments: [
                     issueID, project.id, number, column.id, issueTypeID, parentID,
-                    title, input.bodyMarkdown, input.priority.rawValue, dueText, position, nowText, nowText
+                    title, input.bodyMarkdown, input.priority.rawValue, startText, dueText,
+                    input.cycleID, input.initiativeID, position, nowText, nowText
                 ]
             )
 
@@ -379,7 +382,10 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
                 title: title,
                 bodyMarkdown: input.bodyMarkdown,
                 priority: input.priority,
+                startDate: input.startDate,
                 dueDate: input.dueDate,
+                cycleID: input.cycleID,
+                initiativeID: input.initiativeID,
                 position: position,
                 createdAt: now,
                 updatedAt: now,
@@ -439,10 +445,44 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
                 arguments.append(contentsOf: [labelRef, labelRef])
             }
 
+            if let cycleID = filter.cycleID?.trimmingCharacters(in: .whitespacesAndNewlines), !cycleID.isEmpty {
+                clauses.append("i.cycle_id = ?")
+                arguments.append(cycleID)
+            }
+
+            if let initiativeID = filter.initiativeID?.trimmingCharacters(in: .whitespacesAndNewlines), !initiativeID.isEmpty {
+                clauses.append("i.initiative_id = ?")
+                arguments.append(initiativeID)
+            }
+
             if let query = filter.query?.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty {
-                let pattern = "%\(query)%"
-                clauses.append("(i.title LIKE ? OR i.body_markdown LIKE ?)")
-                arguments.append(contentsOf: [pattern, pattern])
+                if query.count >= 3 {
+                    let ftsQuery = Self.fts5Phrase(query)
+                    clauses.append("""
+                        (
+                            i.rowid IN (SELECT rowid FROM issue_fts WHERE issue_fts MATCH ?)
+                            OR EXISTS (
+                                SELECT 1 FROM issue_activity a
+                                WHERE a.issue_id = i.id
+                                  AND a.rowid IN (SELECT rowid FROM activity_fts WHERE activity_fts MATCH ?)
+                            )
+                        )
+                    """)
+                    arguments.append(contentsOf: [ftsQuery, ftsQuery])
+                } else {
+                    let pattern = "%\(query)%"
+                    clauses.append("""
+                        (
+                            i.title LIKE ?
+                            OR i.body_markdown LIKE ?
+                            OR EXISTS (
+                                SELECT 1 FROM issue_activity a
+                                WHERE a.issue_id = i.id AND a.kind = 'comment' AND a.body_markdown LIKE ?
+                            )
+                        )
+                    """)
+                    arguments.append(contentsOf: [pattern, pattern, pattern])
+                }
             }
 
             if !filter.includeArchived {
@@ -520,6 +560,12 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
                 arguments: [issue.id]
             )
 
+            let customFieldValueRows = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM issue_custom_field_value WHERE issue_id = ?",
+                arguments: [issue.id]
+            )
+
             return IssueDetail(
                 issue: issue,
                 labels: labelRows.map(Self.mapLabel),
@@ -527,7 +573,8 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
                 links: linkRows.map(Self.mapLink),
                 attachments: attachmentRows.map(Self.mapAttachment),
                 activities: activityRows.map(Self.mapActivity),
-                subtasks: subtaskRows.map(Self.mapIssue)
+                subtasks: subtaskRows.map(Self.mapIssue),
+                customFieldValues: customFieldValueRows.map(Self.mapCustomFieldValue)
             )
         }
     }
@@ -575,10 +622,25 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
             if let priority = input.priority {
                 issue.priority = priority
             }
+            if input.clearStartDate {
+                issue.startDate = nil
+            } else if let startDate = input.startDate {
+                issue.startDate = startDate
+            }
             if input.clearDueDate {
                 issue.dueDate = nil
             } else if let dueDate = input.dueDate {
                 issue.dueDate = dueDate
+            }
+            if input.clearCycle {
+                issue.cycleID = nil
+            } else if let cycleID = input.cycleID {
+                issue.cycleID = cycleID
+            }
+            if input.clearInitiative {
+                issue.initiativeID = nil
+            } else if let initiativeID = input.initiativeID {
+                issue.initiativeID = initiativeID
             }
             if let position = input.position {
                 issue.position = position
@@ -594,7 +656,8 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
                 sql: """
                 UPDATE issue
                 SET column_id = ?, issue_type_id = ?, parent_id = ?, title = ?, body_markdown = ?,
-                    priority = ?, due_date = ?, position = ?, updated_at = ?, archived_at = ?
+                    priority = ?, start_date = ?, due_date = ?, cycle_id = ?, initiative_id = ?,
+                    position = ?, updated_at = ?, archived_at = ?
                 WHERE id = ?
                 """,
                 arguments: [
@@ -604,7 +667,10 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
                     issue.title,
                     issue.bodyMarkdown,
                     issue.priority.rawValue,
+                    issue.startDate.map(DateFormatting.string(from:)),
                     issue.dueDate.map(DateFormatting.string(from:)),
+                    issue.cycleID,
+                    issue.initiativeID,
                     issue.position,
                     DateFormatting.string(from: now),
                     issue.archivedAt.map(DateFormatting.string(from:)),
@@ -973,6 +1039,435 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
         notifier?.notifyDatabaseDidChange()
     }
 
+    // MARK: - Cycles
+
+    public func listCycles(projectIDOrKey: String) throws -> [Cycle] {
+        try database.dbWriter.read { db in
+            let project = try Self.resolveProject(idOrKey: projectIDOrKey, in: db)
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM cycle WHERE project_id = ? ORDER BY start_date DESC, created_at DESC",
+                arguments: [project.id]
+            )
+            return rows.map(Self.mapCycle)
+        }
+    }
+
+    public func createCycle(
+        projectIDOrKey: String,
+        name: String,
+        description: String,
+        startDate: Date,
+        endDate: Date,
+        status: CycleStatus
+    ) throws -> Cycle {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw DomainError.invalidInput("Cycle 名は必須です。")
+        }
+        guard endDate >= startDate else {
+            throw DomainError.invalidInput("Cycle の終了日は開始日以降を指定してください。")
+        }
+        let cycle = try database.dbWriter.write { db -> Cycle in
+            let project = try Self.resolveProject(idOrKey: projectIDOrKey, in: db)
+            let now = Date()
+            let nowText = DateFormatting.string(from: now)
+            let id = UUID().uuidString.lowercased()
+            try db.execute(
+                sql: """
+                INSERT INTO cycle (id, project_id, name, description, start_date, end_date, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                arguments: [
+                    id, project.id, trimmed, description,
+                    DateFormatting.string(from: startDate),
+                    DateFormatting.string(from: endDate),
+                    status.rawValue, nowText, nowText
+                ]
+            )
+            return Cycle(
+                id: id,
+                projectID: project.id,
+                name: trimmed,
+                description: description,
+                startDate: startDate,
+                endDate: endDate,
+                status: status,
+                createdAt: now,
+                updatedAt: now
+            )
+        }
+        notifier?.notifyDatabaseDidChange()
+        return cycle
+    }
+
+    public func updateCycle(
+        id: String,
+        name: String?,
+        description: String?,
+        startDate: Date?,
+        endDate: Date?,
+        status: CycleStatus?
+    ) throws -> Cycle {
+        let updated = try database.dbWriter.write { db -> Cycle in
+            guard let row = try Row.fetchOne(db, sql: "SELECT * FROM cycle WHERE id = ?", arguments: [id]) else {
+                throw DomainError.notFound("Cycle '\(id)' が見つかりません。")
+            }
+            var cycle = Self.mapCycle(row)
+            if let name {
+                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    throw DomainError.invalidInput("Cycle 名は空にできません。")
+                }
+                cycle.name = trimmed
+            }
+            if let description { cycle.description = description }
+            if let startDate { cycle.startDate = startDate }
+            if let endDate { cycle.endDate = endDate }
+            guard cycle.endDate >= cycle.startDate else {
+                throw DomainError.invalidInput("Cycle の終了日は開始日以降を指定してください。")
+            }
+            if let status { cycle.status = status }
+            let now = Date()
+            cycle.updatedAt = now
+            try db.execute(
+                sql: """
+                UPDATE cycle
+                SET name = ?, description = ?, start_date = ?, end_date = ?, status = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                arguments: [
+                    cycle.name, cycle.description,
+                    DateFormatting.string(from: cycle.startDate),
+                    DateFormatting.string(from: cycle.endDate),
+                    cycle.status.rawValue,
+                    DateFormatting.string(from: now),
+                    cycle.id
+                ]
+            )
+            return cycle
+        }
+        notifier?.notifyDatabaseDidChange()
+        return updated
+    }
+
+    public func rolloverCycle(fromCycleID: String, toCycleID: String) throws -> CycleRolloverResult {
+        guard fromCycleID != toCycleID else {
+            throw DomainError.invalidInput("繰越元と繰越先に同じ Cycle は指定できません。")
+        }
+        let result = try database.dbWriter.write { db -> CycleRolloverResult in
+            guard let fromRow = try Row.fetchOne(db, sql: "SELECT * FROM cycle WHERE id = ?", arguments: [fromCycleID]) else {
+                throw DomainError.notFound("繰越元 Cycle '\(fromCycleID)' が見つかりません。")
+            }
+            guard let toRow = try Row.fetchOne(db, sql: "SELECT * FROM cycle WHERE id = ?", arguments: [toCycleID]) else {
+                throw DomainError.notFound("繰越先 Cycle '\(toCycleID)' が見つかりません。")
+            }
+            let fromCycle = Self.mapCycle(fromRow)
+            let toCycle = Self.mapCycle(toRow)
+            guard fromCycle.projectID == toCycle.projectID else {
+                throw DomainError.invalidInput("異なるプロジェクトの Cycle 間では繰越できません。")
+            }
+
+            let nowText = DateFormatting.string(from: Date())
+            try db.execute(
+                sql: """
+                UPDATE issue
+                SET cycle_id = ?, updated_at = ?
+                WHERE cycle_id = ?
+                  AND archived_at IS NULL
+                  AND column_id IN (
+                      SELECT id FROM project_column
+                      WHERE project_id = ? AND category NOT IN ('done', 'canceled')
+                  )
+                """,
+                arguments: [toCycleID, nowText, fromCycleID, fromCycle.projectID]
+            )
+            let movedCount = db.changesCount
+
+            try db.execute(
+                sql: "UPDATE cycle SET status = ?, updated_at = ? WHERE id = ?",
+                arguments: [CycleStatus.completed.rawValue, nowText, fromCycleID]
+            )
+            return CycleRolloverResult(
+                fromCycleID: fromCycleID,
+                toCycleID: toCycleID,
+                movedIssueCount: movedCount
+            )
+        }
+        notifier?.notifyDatabaseDidChange()
+        return result
+    }
+
+    // MARK: - Initiatives
+
+    public func listInitiatives() throws -> [Initiative] {
+        try database.dbWriter.read { db in
+            let rows = try Row.fetchAll(db, sql: "SELECT * FROM initiative ORDER BY created_at DESC")
+            return rows.map(Self.mapInitiative)
+        }
+    }
+
+    public func createInitiative(
+        name: String,
+        description: String,
+        status: InitiativeStatus,
+        targetDate: Date?
+    ) throws -> Initiative {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw DomainError.invalidInput("Initiative 名は必須です。")
+        }
+        let initiative = try database.dbWriter.write { db -> Initiative in
+            let now = Date()
+            let nowText = DateFormatting.string(from: now)
+            let id = UUID().uuidString.lowercased()
+            try db.execute(
+                sql: """
+                INSERT INTO initiative (id, name, description, status, target_date, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                arguments: [
+                    id, trimmed, description, status.rawValue,
+                    targetDate.map(DateFormatting.string(from:)),
+                    nowText, nowText
+                ]
+            )
+            return Initiative(
+                id: id,
+                name: trimmed,
+                description: description,
+                status: status,
+                targetDate: targetDate,
+                createdAt: now,
+                updatedAt: now
+            )
+        }
+        notifier?.notifyDatabaseDidChange()
+        return initiative
+    }
+
+    public func updateInitiative(
+        id: String,
+        name: String?,
+        description: String?,
+        status: InitiativeStatus?,
+        targetDate: Date?,
+        clearTargetDate: Bool
+    ) throws -> Initiative {
+        let updated = try database.dbWriter.write { db -> Initiative in
+            guard let row = try Row.fetchOne(db, sql: "SELECT * FROM initiative WHERE id = ?", arguments: [id]) else {
+                throw DomainError.notFound("Initiative '\(id)' が見つかりません。")
+            }
+            var item = Self.mapInitiative(row)
+            if let name {
+                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    throw DomainError.invalidInput("Initiative 名は空にできません。")
+                }
+                item.name = trimmed
+            }
+            if let description { item.description = description }
+            if let status { item.status = status }
+            if clearTargetDate {
+                item.targetDate = nil
+            } else if let targetDate {
+                item.targetDate = targetDate
+            }
+            let now = Date()
+            item.updatedAt = now
+            try db.execute(
+                sql: """
+                UPDATE initiative
+                SET name = ?, description = ?, status = ?, target_date = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                arguments: [
+                    item.name, item.description, item.status.rawValue,
+                    item.targetDate.map(DateFormatting.string(from:)),
+                    DateFormatting.string(from: now),
+                    item.id
+                ]
+            )
+            return item
+        }
+        notifier?.notifyDatabaseDidChange()
+        return updated
+    }
+
+    public func deleteInitiative(id: String) throws {
+        try database.dbWriter.write { db in
+            try db.execute(sql: "DELETE FROM initiative WHERE id = ?", arguments: [id])
+            if db.changesCount == 0 {
+                throw DomainError.notFound("Initiative '\(id)' が見つかりません。")
+            }
+        }
+        notifier?.notifyDatabaseDidChange()
+    }
+
+    // MARK: - Custom Fields
+
+    public func listCustomFields(projectIDOrKey: String) throws -> [CustomField] {
+        try database.dbWriter.read { db in
+            let project = try Self.resolveProject(idOrKey: projectIDOrKey, in: db)
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM custom_field WHERE project_id = ? ORDER BY position ASC, name ASC",
+                arguments: [project.id]
+            )
+            return rows.map(Self.mapCustomField)
+        }
+    }
+
+    public func createCustomField(
+        projectIDOrKey: String,
+        name: String,
+        fieldType: CustomFieldType,
+        options: [String]
+    ) throws -> CustomField {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw DomainError.invalidInput("カスタムフィールド名は必須です。")
+        }
+        let field = try database.dbWriter.write { db -> CustomField in
+            let project = try Self.resolveProject(idOrKey: projectIDOrKey, in: db)
+            let existing = try Int.fetchOne(
+                db,
+                sql: "SELECT COUNT(*) FROM custom_field WHERE project_id = ? AND LOWER(name) = LOWER(?)",
+                arguments: [project.id, trimmed]
+            ) ?? 0
+            if existing > 0 {
+                throw DomainError.conflict("カスタムフィールド '\(trimmed)' は既に存在します。")
+            }
+            let lastPos = try Double.fetchOne(
+                db,
+                sql: "SELECT MAX(position) FROM custom_field WHERE project_id = ?",
+                arguments: [project.id]
+            )
+            let position = PositionOrdering.appendPosition(after: lastPos)
+            let id = UUID().uuidString.lowercased()
+            let cleanOptions = options.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            let optionsData = (try? JSONEncoder().encode(cleanOptions)) ?? Data("[]".utf8)
+            let optionsJSON = String(decoding: optionsData, as: UTF8.self)
+            try db.execute(
+                sql: """
+                INSERT INTO custom_field (id, project_id, name, field_type, options_json, position)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                arguments: [id, project.id, trimmed, fieldType.rawValue, optionsJSON, position]
+            )
+            return CustomField(
+                id: id,
+                projectID: project.id,
+                name: trimmed,
+                fieldType: fieldType,
+                options: cleanOptions,
+                position: position
+            )
+        }
+        notifier?.notifyDatabaseDidChange()
+        return field
+    }
+
+    public func deleteCustomField(id: String) throws {
+        try database.dbWriter.write { db in
+            try db.execute(sql: "DELETE FROM custom_field WHERE id = ?", arguments: [id])
+            if db.changesCount == 0 {
+                throw DomainError.notFound("CustomField '\(id)' が見つかりません。")
+            }
+        }
+        notifier?.notifyDatabaseDidChange()
+    }
+
+    public func setCustomFieldValue(
+        issueIDOrKey: String,
+        customFieldID: String,
+        valueText: String
+    ) throws -> IssueCustomFieldValue {
+        let value = try database.dbWriter.write { db -> IssueCustomFieldValue in
+            let issue = try Self.resolveIssue(idOrKey: issueIDOrKey, in: db)
+            let exists = try Int.fetchOne(
+                db,
+                sql: "SELECT COUNT(*) FROM custom_field WHERE id = ? AND project_id = ?",
+                arguments: [customFieldID, issue.projectID]
+            ) ?? 0
+            guard exists > 0 else {
+                throw DomainError.notFound("CustomField '\(customFieldID)' が見つかりません。")
+            }
+            try db.execute(
+                sql: """
+                INSERT OR REPLACE INTO issue_custom_field_value (issue_id, custom_field_id, value_text)
+                VALUES (?, ?, ?)
+                """,
+                arguments: [issue.id, customFieldID, valueText]
+            )
+            return IssueCustomFieldValue(issueID: issue.id, customFieldID: customFieldID, valueText: valueText)
+        }
+        notifier?.notifyDatabaseDidChange()
+        return value
+    }
+
+    // MARK: - Saved Views
+
+    public func listSavedViews(projectIDOrKey: String) throws -> [SavedView] {
+        try database.dbWriter.read { db in
+            let project = try Self.resolveProject(idOrKey: projectIDOrKey, in: db)
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT * FROM saved_view WHERE project_id = ? ORDER BY name ASC",
+                arguments: [project.id]
+            )
+            return rows.map(Self.mapSavedView)
+        }
+    }
+
+    public func saveView(
+        projectIDOrKey: String,
+        name: String,
+        viewMode: WorkspaceViewMode,
+        filter: IssueFilter
+    ) throws -> SavedView {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw DomainError.invalidInput("保存ビュー名は必須です。")
+        }
+        let view = try database.dbWriter.write { db -> SavedView in
+            let project = try Self.resolveProject(idOrKey: projectIDOrKey, in: db)
+            let now = Date()
+            let nowText = DateFormatting.string(from: now)
+            let id = UUID().uuidString.lowercased()
+            let filterData = try JSONEncoder().encode(filter)
+            let filterJSON = String(decoding: filterData, as: UTF8.self)
+            try db.execute(
+                sql: """
+                INSERT INTO saved_view (id, project_id, name, view_mode, filter_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                arguments: [id, project.id, trimmed, viewMode.rawValue, filterJSON, nowText, nowText]
+            )
+            return SavedView(
+                id: id,
+                projectID: project.id,
+                name: trimmed,
+                viewMode: viewMode,
+                filter: filter,
+                createdAt: now,
+                updatedAt: now
+            )
+        }
+        notifier?.notifyDatabaseDidChange()
+        return view
+    }
+
+    public func deleteSavedView(id: String) throws {
+        try database.dbWriter.write { db in
+            try db.execute(sql: "DELETE FROM saved_view WHERE id = ?", arguments: [id])
+            if db.changesCount == 0 {
+                throw DomainError.notFound("SavedView '\(id)' が見つかりません。")
+            }
+        }
+        notifier?.notifyDatabaseDidChange()
+    }
+
     // MARK: - Helpers
 
     private static func resolveProject(idOrKey: String, in db: Database) throws -> Project {
@@ -1171,8 +1666,14 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
         )
     }
 
+    private static func fts5Phrase(_ raw: String) -> String {
+        let escaped = raw.replacingOccurrences(of: "\"", with: "\"\"")
+        return "\"\(escaped)\""
+    }
+
     private static func mapIssue(_ row: Row) -> Issue {
         let rawPriority: Int = row["priority"]
+        let startRaw: String? = row["start_date"]
         let dueRaw: String? = row["due_date"]
         let archivedRaw: String? = row["archived_at"]
         return Issue(
@@ -1186,11 +1687,80 @@ public final class GRDBWorkspaceRepository: WorkspaceRepository, Sendable {
             title: row["title"],
             bodyMarkdown: row["body_markdown"],
             priority: IssuePriority(rawValue: rawPriority) ?? .none,
+            startDate: startRaw.flatMap(DateFormatting.parse),
             dueDate: dueRaw.flatMap(DateFormatting.parse),
+            cycleID: row["cycle_id"],
+            initiativeID: row["initiative_id"],
             position: row["position"],
             createdAt: DateFormatting.parse(row["created_at"]) ?? Date(timeIntervalSince1970: 0),
             updatedAt: DateFormatting.parse(row["updated_at"]) ?? Date(timeIntervalSince1970: 0),
             archivedAt: archivedRaw.flatMap(DateFormatting.parse)
+        )
+    }
+
+    private static func mapCycle(_ row: Row) -> Cycle {
+        let rawStatus: String = row["status"]
+        return Cycle(
+            id: row["id"],
+            projectID: row["project_id"],
+            name: row["name"],
+            description: row["description"],
+            startDate: DateFormatting.parse(row["start_date"]) ?? Date(timeIntervalSince1970: 0),
+            endDate: DateFormatting.parse(row["end_date"]) ?? Date(timeIntervalSince1970: 0),
+            status: CycleStatus(rawValue: rawStatus) ?? .planned,
+            createdAt: DateFormatting.parse(row["created_at"]) ?? Date(timeIntervalSince1970: 0),
+            updatedAt: DateFormatting.parse(row["updated_at"]) ?? Date(timeIntervalSince1970: 0)
+        )
+    }
+
+    private static func mapInitiative(_ row: Row) -> Initiative {
+        let rawStatus: String = row["status"]
+        let targetRaw: String? = row["target_date"]
+        return Initiative(
+            id: row["id"],
+            name: row["name"],
+            description: row["description"],
+            status: InitiativeStatus(rawValue: rawStatus) ?? .planned,
+            targetDate: targetRaw.flatMap(DateFormatting.parse),
+            createdAt: DateFormatting.parse(row["created_at"]) ?? Date(timeIntervalSince1970: 0),
+            updatedAt: DateFormatting.parse(row["updated_at"]) ?? Date(timeIntervalSince1970: 0)
+        )
+    }
+
+    private static func mapCustomField(_ row: Row) -> CustomField {
+        let rawType: String = row["field_type"]
+        let optionsJSON: String = row["options_json"]
+        let options = (try? JSONDecoder().decode([String].self, from: Data(optionsJSON.utf8))) ?? []
+        return CustomField(
+            id: row["id"],
+            projectID: row["project_id"],
+            name: row["name"],
+            fieldType: CustomFieldType(rawValue: rawType) ?? .text,
+            options: options,
+            position: row["position"]
+        )
+    }
+
+    private static func mapCustomFieldValue(_ row: Row) -> IssueCustomFieldValue {
+        IssueCustomFieldValue(
+            issueID: row["issue_id"],
+            customFieldID: row["custom_field_id"],
+            valueText: row["value_text"]
+        )
+    }
+
+    private static func mapSavedView(_ row: Row) -> SavedView {
+        let rawMode: String = row["view_mode"]
+        let filterJSON: String = row["filter_json"]
+        let filter = (try? JSONDecoder().decode(IssueFilter.self, from: Data(filterJSON.utf8))) ?? IssueFilter()
+        return SavedView(
+            id: row["id"],
+            projectID: row["project_id"],
+            name: row["name"],
+            viewMode: WorkspaceViewMode(rawValue: rawMode) ?? .kanban,
+            filter: filter,
+            createdAt: DateFormatting.parse(row["created_at"]) ?? Date(timeIntervalSince1970: 0),
+            updatedAt: DateFormatting.parse(row["updated_at"]) ?? Date(timeIntervalSince1970: 0)
         )
     }
 

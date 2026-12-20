@@ -110,8 +110,8 @@ struct PerformanceAndRealtimeTests {
               insert: \(insertElapsed)
               list all (\(allIssues.count)): \(listElapsed)
               filter todo+urgent (\(urgentInTodo.count)): \(filterElapsed)
-              LIKE search '緊急レビュー' (\(japaneseMatches.count)): \(searchElapsed)
-              LIKE search '緊急' (\(twoCharMatches.count)): \(shortSearchElapsed)
+              FTS5 search '緊急レビュー' (\(japaneseMatches.count)): \(searchElapsed)
+              LIKE fallback '緊急' (\(twoCharMatches.count)): \(shortSearchElapsed)
             """
         )
 

@@ -12,7 +12,7 @@ struct AppDatabaseTests {
         let status = try db.fetchStatus()
 
         #expect(status.databasePath == ":memory:")
-        #expect(status.schemaVersion == "v1_core_schema")
+        #expect(status.schemaVersion == "v2_planning_and_fts5")
         #expect(status.foreignKeysEnabled == true)
         #expect(status.busyTimeoutMilliseconds == AppDatabase.defaultBusyTimeoutMilliseconds)
         #expect(status.fts5Enabled == true)
@@ -33,7 +33,7 @@ struct AppDatabaseTests {
         #expect(status.foreignKeysEnabled == true)
         #expect(status.busyTimeoutMilliseconds == AppDatabase.defaultBusyTimeoutMilliseconds)
         #expect(status.fts5Enabled == true)
-        #expect(status.schemaVersion == "v1_core_schema")
+        #expect(status.schemaVersion == "v2_planning_and_fts5")
 
         let attrs = try FileManager.default.attributesOfItem(atPath: layout.rootURL.path)
         let permissions = (attrs[.posixPermissions] as? NSNumber)?.intValue

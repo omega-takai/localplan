@@ -51,4 +51,63 @@ public protocol WorkspaceRepository: Sendable {
     func addComment(issueIDOrKey: String, bodyMarkdown: String) throws -> IssueActivity
     func updateComment(id: String, bodyMarkdown: String) throws -> IssueActivity
     func deleteComment(id: String) throws
+
+    // Cycles
+    func listCycles(projectIDOrKey: String) throws -> [Cycle]
+    func createCycle(
+        projectIDOrKey: String,
+        name: String,
+        description: String,
+        startDate: Date,
+        endDate: Date,
+        status: CycleStatus
+    ) throws -> Cycle
+    func updateCycle(
+        id: String,
+        name: String?,
+        description: String?,
+        startDate: Date?,
+        endDate: Date?,
+        status: CycleStatus?
+    ) throws -> Cycle
+    func rolloverCycle(fromCycleID: String, toCycleID: String) throws -> CycleRolloverResult
+
+    // Initiatives
+    func listInitiatives() throws -> [Initiative]
+    func createInitiative(
+        name: String,
+        description: String,
+        status: InitiativeStatus,
+        targetDate: Date?
+    ) throws -> Initiative
+    func updateInitiative(
+        id: String,
+        name: String?,
+        description: String?,
+        status: InitiativeStatus?,
+        targetDate: Date?,
+        clearTargetDate: Bool
+    ) throws -> Initiative
+    func deleteInitiative(id: String) throws
+
+    // Custom Fields
+    func listCustomFields(projectIDOrKey: String) throws -> [CustomField]
+    func createCustomField(
+        projectIDOrKey: String,
+        name: String,
+        fieldType: CustomFieldType,
+        options: [String]
+    ) throws -> CustomField
+    func deleteCustomField(id: String) throws
+    func setCustomFieldValue(issueIDOrKey: String, customFieldID: String, valueText: String) throws -> IssueCustomFieldValue
+
+    // Saved Views
+    func listSavedViews(projectIDOrKey: String) throws -> [SavedView]
+    func saveView(
+        projectIDOrKey: String,
+        name: String,
+        viewMode: WorkspaceViewMode,
+        filter: IssueFilter
+    ) throws -> SavedView
+    func deleteSavedView(id: String) throws
 }

@@ -114,10 +114,18 @@ public final class AppDatabase: Sendable {
         return migrator
     }
 
+    public static func makeV1Migrator() -> DatabaseMigrator {
+        var migrator = DatabaseMigrator()
+        registerV0Migration(into: &migrator)
+        registerV1Migration(into: &migrator)
+        return migrator
+    }
+
     public static func makeMigrator() -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
         registerV0Migration(into: &migrator)
         registerV1Migration(into: &migrator)
+        registerV2Migration(into: &migrator)
         return migrator
     }
 
@@ -255,6 +263,134 @@ public final class AppDatabase: Sendable {
             try db.execute(
                 sql: "INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)",
                 arguments: ["schema_phase", "phase1"]
+            )
+        }
+    }
+
+    private static func registerV2Migration(into migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("v2_planning_and_fts5") { db in
+            try db.create(table: "cycle") { t in
+                t.column("id", .text).primaryKey().notNull()
+                t.column("project_id", .text).notNull().references("project", onDelete: .cascade)
+                t.column("name", .text).notNull()
+                t.column("description", .text).notNull().defaults(to: "")
+                t.column("start_date", .text).notNull()
+                t.column("end_date", .text).notNull()
+                t.column("status", .text).notNull().defaults(to: "planned")
+                    .check(sql: "status IN ('planned', 'active', 'completed')")
+                t.column("created_at", .text).notNull()
+                t.column("updated_at", .text).notNull()
+            }
+            try db.create(index: "idx_cycle_project_dates", on: "cycle", columns: ["project_id", "start_date", "end_date"])
+
+            try db.create(table: "initiative") { t in
+                t.column("id", .text).primaryKey().notNull()
+                t.column("name", .text).notNull()
+                t.column("description", .text).notNull().defaults(to: "")
+                t.column("status", .text).notNull().defaults(to: "planned")
+                    .check(sql: "status IN ('planned', 'active', 'completed', 'canceled')")
+                t.column("target_date", .text)
+                t.column("created_at", .text).notNull()
+                t.column("updated_at", .text).notNull()
+            }
+
+            try db.create(table: "custom_field") { t in
+                t.column("id", .text).primaryKey().notNull()
+                t.column("project_id", .text).notNull().references("project", onDelete: .cascade)
+                t.column("name", .text).notNull()
+                t.column("field_type", .text).notNull()
+                    .check(sql: "field_type IN ('text', 'number', 'date', 'select')")
+                t.column("options_json", .text).notNull().defaults(to: "[]")
+                t.column("position", .double).notNull().defaults(to: 1024.0)
+                t.uniqueKey(["project_id", "name"])
+            }
+
+            try db.create(table: "issue_custom_field_value") { t in
+                t.column("issue_id", .text).notNull().references("issue", onDelete: .cascade)
+                t.column("custom_field_id", .text).notNull().references("custom_field", onDelete: .cascade)
+                t.column("value_text", .text).notNull().defaults(to: "")
+                t.primaryKey(["issue_id", "custom_field_id"])
+            }
+
+            try db.create(table: "saved_view") { t in
+                t.column("id", .text).primaryKey().notNull()
+                t.column("project_id", .text).notNull().references("project", onDelete: .cascade)
+                t.column("name", .text).notNull()
+                t.column("view_mode", .text).notNull()
+                t.column("filter_json", .text).notNull()
+                t.column("created_at", .text).notNull()
+                t.column("updated_at", .text).notNull()
+            }
+            try db.create(index: "idx_saved_view_project", on: "saved_view", columns: ["project_id"])
+
+            // Extend issue table for Timeline & Planning
+            try db.alter(table: "issue") { t in
+                t.add(column: "start_date", .text)
+                t.add(column: "cycle_id", .text).references("cycle", onDelete: .setNull)
+                t.add(column: "initiative_id", .text).references("initiative", onDelete: .setNull)
+            }
+            try db.create(index: "idx_issue_start_date", on: "issue", columns: ["start_date"])
+            try db.create(index: "idx_issue_cycle_id", on: "issue", columns: ["cycle_id"])
+            try db.create(index: "idx_issue_initiative_id", on: "issue", columns: ["initiative_id"])
+
+            // External-content FTS5 tables with trigram tokenizer (Japanese friendly)
+            try db.execute(sql: """
+                CREATE VIRTUAL TABLE issue_fts USING fts5(
+                    title,
+                    body_markdown,
+                    content='issue',
+                    content_rowid='rowid',
+                    tokenize='trigram'
+                );
+
+                CREATE TRIGGER issue_fts_ai AFTER INSERT ON issue BEGIN
+                    INSERT INTO issue_fts(rowid, title, body_markdown)
+                    VALUES (new.rowid, new.title, new.body_markdown);
+                END;
+
+                CREATE TRIGGER issue_fts_ad AFTER DELETE ON issue BEGIN
+                    INSERT INTO issue_fts(issue_fts, rowid, title, body_markdown)
+                    VALUES ('delete', old.rowid, old.title, old.body_markdown);
+                END;
+
+                CREATE TRIGGER issue_fts_au AFTER UPDATE OF title, body_markdown ON issue BEGIN
+                    INSERT INTO issue_fts(issue_fts, rowid, title, body_markdown)
+                    VALUES ('delete', old.rowid, old.title, old.body_markdown);
+                    INSERT INTO issue_fts(rowid, title, body_markdown)
+                    VALUES (new.rowid, new.title, new.body_markdown);
+                END;
+
+                CREATE VIRTUAL TABLE activity_fts USING fts5(
+                    body_markdown,
+                    content='issue_activity',
+                    content_rowid='rowid',
+                    tokenize='trigram'
+                );
+
+                CREATE TRIGGER activity_fts_ai AFTER INSERT ON issue_activity BEGIN
+                    INSERT INTO activity_fts(rowid, body_markdown)
+                    VALUES (new.rowid, new.body_markdown);
+                END;
+
+                CREATE TRIGGER activity_fts_ad AFTER DELETE ON issue_activity BEGIN
+                    INSERT INTO activity_fts(activity_fts, rowid, body_markdown)
+                    VALUES ('delete', old.rowid, old.body_markdown);
+                END;
+
+                CREATE TRIGGER activity_fts_au AFTER UPDATE OF body_markdown ON issue_activity BEGIN
+                    INSERT INTO activity_fts(activity_fts, rowid, body_markdown)
+                    VALUES ('delete', old.rowid, old.body_markdown);
+                    INSERT INTO activity_fts(rowid, body_markdown)
+                    VALUES (new.rowid, new.body_markdown);
+                END;
+
+                INSERT INTO issue_fts(issue_fts) VALUES('rebuild');
+                INSERT INTO activity_fts(activity_fts) VALUES('rebuild');
+                """)
+
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO app_meta (key, value) VALUES (?, ?)",
+                arguments: ["schema_phase", "phase2"]
             )
         }
     }

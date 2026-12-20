@@ -40,7 +40,7 @@ struct CLIRunnerTests {
         #expect(status.foreignKeysEnabled == true)
         #expect(status.busyTimeoutMilliseconds == 5000)
         #expect(status.fts5Enabled == true)
-        #expect(status.schemaVersion == "v1_core_schema")
+        #expect(status.schemaVersion == "v2_planning_and_fts5")
     }
 
     @Test("unknown command exits with code 2")

@@ -146,7 +146,10 @@ public struct Issue: Identifiable, Sendable, Equatable, Codable {
     public var title: String
     public var bodyMarkdown: String
     public var priority: IssuePriority
+    public var startDate: Date?
     public var dueDate: Date?
+    public var cycleID: String?
+    public var initiativeID: String?
     public var position: Double
     public let createdAt: Date
     public var updatedAt: Date
@@ -167,7 +170,10 @@ public struct Issue: Identifiable, Sendable, Equatable, Codable {
         title: String,
         bodyMarkdown: String = "",
         priority: IssuePriority = .none,
+        startDate: Date? = nil,
         dueDate: Date? = nil,
+        cycleID: String? = nil,
+        initiativeID: String? = nil,
         position: Double = 1024.0,
         createdAt: Date,
         updatedAt: Date,
@@ -183,7 +189,10 @@ public struct Issue: Identifiable, Sendable, Equatable, Codable {
         self.title = title
         self.bodyMarkdown = bodyMarkdown
         self.priority = priority
+        self.startDate = startDate
         self.dueDate = dueDate
+        self.cycleID = cycleID
+        self.initiativeID = initiativeID
         self.position = position
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -299,6 +308,7 @@ public struct IssueDetail: Sendable, Equatable, Codable {
     public let attachments: [IssueAttachment]
     public let activities: [IssueActivity]
     public let subtasks: [Issue]
+    public let customFieldValues: [IssueCustomFieldValue]
 
     public init(
         issue: Issue,
@@ -307,7 +317,8 @@ public struct IssueDetail: Sendable, Equatable, Codable {
         links: [IssueLink],
         attachments: [IssueAttachment],
         activities: [IssueActivity],
-        subtasks: [Issue]
+        subtasks: [Issue],
+        customFieldValues: [IssueCustomFieldValue] = []
     ) {
         self.issue = issue
         self.labels = labels
@@ -316,6 +327,7 @@ public struct IssueDetail: Sendable, Equatable, Codable {
         self.attachments = attachments
         self.activities = activities
         self.subtasks = subtasks
+        self.customFieldValues = customFieldValues
     }
 }
 
@@ -324,6 +336,8 @@ public struct IssueFilter: Sendable, Equatable, Codable {
     public var columnIdentifier: String?
     public var priority: IssuePriority?
     public var labelNameOrID: String?
+    public var cycleID: String?
+    public var initiativeID: String?
     public var query: String?
     public var includeArchived: Bool
     public var limit: Int?
@@ -334,6 +348,8 @@ public struct IssueFilter: Sendable, Equatable, Codable {
         columnIdentifier: String? = nil,
         priority: IssuePriority? = nil,
         labelNameOrID: String? = nil,
+        cycleID: String? = nil,
+        initiativeID: String? = nil,
         query: String? = nil,
         includeArchived: Bool = false,
         limit: Int? = nil,
@@ -343,6 +359,8 @@ public struct IssueFilter: Sendable, Equatable, Codable {
         self.columnIdentifier = columnIdentifier
         self.priority = priority
         self.labelNameOrID = labelNameOrID
+        self.cycleID = cycleID
+        self.initiativeID = initiativeID
         self.query = query
         self.includeArchived = includeArchived
         self.limit = limit
@@ -382,7 +400,10 @@ public struct CreateIssueInput: Sendable, Equatable, Codable {
     public let issueTypeID: String?
     public let parentIDOrKey: String?
     public let priority: IssuePriority
+    public let startDate: Date?
     public let dueDate: Date?
+    public let cycleID: String?
+    public let initiativeID: String?
     public let labels: [String]
     public let idempotencyKey: String?
 
@@ -394,7 +415,10 @@ public struct CreateIssueInput: Sendable, Equatable, Codable {
         issueTypeID: String? = nil,
         parentIDOrKey: String? = nil,
         priority: IssuePriority = .none,
+        startDate: Date? = nil,
         dueDate: Date? = nil,
+        cycleID: String? = nil,
+        initiativeID: String? = nil,
         labels: [String] = [],
         idempotencyKey: String? = nil
     ) {
@@ -405,7 +429,10 @@ public struct CreateIssueInput: Sendable, Equatable, Codable {
         self.issueTypeID = issueTypeID
         self.parentIDOrKey = parentIDOrKey
         self.priority = priority
+        self.startDate = startDate
         self.dueDate = dueDate
+        self.cycleID = cycleID
+        self.initiativeID = initiativeID
         self.labels = labels
         self.idempotencyKey = idempotencyKey
     }
@@ -420,8 +447,14 @@ public struct UpdateIssueInput: Sendable, Equatable, Codable {
     public var parentIDOrKey: String?
     public var clearParent: Bool
     public var priority: IssuePriority?
+    public var startDate: Date?
+    public var clearStartDate: Bool
     public var dueDate: Date?
     public var clearDueDate: Bool
+    public var cycleID: String?
+    public var clearCycle: Bool
+    public var initiativeID: String?
+    public var clearInitiative: Bool
     public var position: Double?
     public var isArchived: Bool?
 
@@ -434,8 +467,14 @@ public struct UpdateIssueInput: Sendable, Equatable, Codable {
         parentIDOrKey: String? = nil,
         clearParent: Bool = false,
         priority: IssuePriority? = nil,
+        startDate: Date? = nil,
+        clearStartDate: Bool = false,
         dueDate: Date? = nil,
         clearDueDate: Bool = false,
+        cycleID: String? = nil,
+        clearCycle: Bool = false,
+        initiativeID: String? = nil,
+        clearInitiative: Bool = false,
         position: Double? = nil,
         isArchived: Bool? = nil
     ) {
@@ -447,8 +486,14 @@ public struct UpdateIssueInput: Sendable, Equatable, Codable {
         self.parentIDOrKey = parentIDOrKey
         self.clearParent = clearParent
         self.priority = priority
+        self.startDate = startDate
+        self.clearStartDate = clearStartDate
         self.dueDate = dueDate
         self.clearDueDate = clearDueDate
+        self.cycleID = cycleID
+        self.clearCycle = clearCycle
+        self.initiativeID = initiativeID
+        self.clearInitiative = clearInitiative
         self.position = position
         self.isArchived = isArchived
     }
