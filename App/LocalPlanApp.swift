@@ -40,6 +40,16 @@ struct LocalPlanApp: App {
         }
         .commands {
             InspectorCommands()
+            LocalPlanCommands(store: store)
+        }
+
+        WindowGroup("Issue 詳細", id: "issue-detail", for: String.self) { $issueID in
+            if let issueID {
+                IssueDetailWindowView(issueID: issueID)
+                    .environment(store)
+            } else {
+                ContentUnavailableView("Issue 未指定", systemImage: "doc.text")
+            }
         }
     }
 

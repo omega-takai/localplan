@@ -24,9 +24,15 @@ public struct RootView: View {
                     toolbarContent
                 }
                 .inspector(isPresented: $bindableStore.isInspectorPresented) {
-                    inspectorPlaceholder
-                        .inspectorColumnWidth(min: 280, ideal: 340, max: 480)
+                    inspectorContent
+                        .inspectorColumnWidth(min: 300, ideal: 360, max: 520)
                 }
+        }
+        .overlay {
+            if store.isQuickInputPresented {
+                QuickInputPaletteView()
+                    .environment(store)
+            }
         }
         .sheet(isPresented: $bindableStore.isCreateProjectPresented) {
             CreateProjectSheet()
@@ -239,6 +245,14 @@ public struct RootView: View {
 
         ToolbarItemGroup(placement: .primaryAction) {
             Button {
+                store.send(.setQuickInputPresented(true))
+            } label: {
+                SwiftUI.Label("クイック入力", systemImage: "plus.circle")
+            }
+            .disabled(store.selectedProject == nil)
+            .help("クイック Issue 登録 (⌘K)")
+
+            Button {
                 onSelectDataDirectory()
             } label: {
                 SwiftUI.Label("フォルダ選択", systemImage: "folder.badge.gearshape")
@@ -259,24 +273,17 @@ public struct RootView: View {
         }
     }
 
-    private var inspectorPlaceholder: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("インスペクタ")
-                .font(.headline)
-            if let issue = store.selectedIssueDetail?.issue {
-                Text(issue.key)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                Text(issue.title)
-                    .font(.title3.weight(.medium))
-            } else {
-                Text("Issue を選択すると詳細が表示されます。")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+    @ViewBuilder
+    private var inspectorContent: some View {
+        if let detail = store.selectedIssueDetail {
+            IssueDetailEditorView(detail: detail, showOpenInWindowButton: true)
+        } else {
+            ContentUnavailableView {
+                SwiftUI.Label("Issue 未選択", systemImage: "sidebar.right")
+            } description: {
+                Text("一覧から Issue を選択すると、詳細・チェックリスト・リンク・添付・コメントを編集できます。")
             }
-            Spacer()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding()
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
